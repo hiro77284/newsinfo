@@ -1,0 +1,11 @@
+[Unit]
+Description=newsinfo collect (hourly)
+
+[Timer]
+# secinfo の収集と重ならないよう毎時 50 分に動かす（情報源ごとの取得間隔は sources.yaml の fetch.interval）
+OnCalendar=*-*-* *:50:00
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

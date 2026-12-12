@@ -1,0 +1,15 @@
+# newsinfo の設定（サーバでは /etc/newsinfo/config.yaml）
+data_dir: /var/lib/newsinfo          # DB・取得した原本・画像
+sources_file: /etc/newsinfo/sources.yaml
+timezone: Asia/Tokyo
+user_agent: "newsinfo/0.1 (personal news clipping tool)"
+
+domain_delay: 3          # 同じドメインへの連続アクセスの間隔（秒）
+max_bodies: 200          # 1回の collect で本文を取りに行く最大件数
+max_body_attempts: 3     # 本文取得の再試行回数
+min_body_chars: 400      # これ未満の本文は「冒頭のみ」とみなす
+max_age_days: 7          # フィードのうちこれより古い記事は取り込まない
+
+http:
+  timeout: 30
+  max_retries: 2

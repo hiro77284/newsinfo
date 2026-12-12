@@ -1,0 +1,222 @@
+"""収集の実行: フィード取得 → 記事登録 → 本文取得."""
+from __future__ import annotations
+
+import logging
+import sqlite3
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+
+import httpx
+
+from . import extract as ex
+from .config import Config
+from .feeds import FeedParseError, SitemapIndex, parse_feed, parse_sitemap
+from .httpclient import HttpClient
+from .rawstore import RawStore
+from .sources import lookup_source
+from .store import add_version, insert_article
+from .urls import canon_url, host_of
+from .util import now_iso
+
+log = logging.getLogger(__name__)
+
+MAX_CHILD_SITEMAPS = 2   # サイトマップのインデックスから辿る子の数（新しいものが先頭にある前提）
+
+
+class DomainThrottle:
+    """同じドメインへの連続アクセスに間隔をあける."""
+
+    def __init__(self, delay: float, sleep=time.sleep, clock=time.monotonic):
+        self.delay = delay
+        self.last: dict[str, float] = {}
+        self.sleep = sleep
+        self.clock = clock
+
+    def wait(self, url: str) -> None:
+        h = host_of(url)
+        t = self.last.get(h)
+        if t is not None:
+            rest = self.delay - (self.clock() - t)
+            if rest > 0:
+                self.sleep(rest)
+        self.last[h] = self.clock()
+
+
+@dataclass
+class CollectStats:
+    feeds_ok: int = 0
+    feeds_failed: int = 0
+    feeds_skipped: int = 0
+    new_articles: int = 0
+    bodies_ok: int = 0
+    bodies_partial: int = 0
+    bodies_failed: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def make_client(cfg: Config, transport: httpx.BaseTransport | None = None) -> HttpClient:
+    h = cfg.http or {}
+    return HttpClient(cfg.user_agent, timeout=float(h.get("timeout", 30)), max_retries=int(h.get("max_retries", 2)),
+                      backoff_base=float(h.get("backoff_base", 5)), transport=transport)
+
+
+def _due(last_attempt: str | None, interval_min: int, now: datetime) -> bool:
+    if not last_attempt:
+        return True
+    # タイマーの揺れで1回飛ばさないよう、間隔の 9 割を過ぎたら取りに行く
+    return datetime.fromisoformat(last_attempt) + timedelta(minutes=interval_min * 0.9) <= now
+
+
+def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, throttle: DomainThrottle,
+                  stats: CollectStats, source_ids: list[str] | None = None, force: bool = False) -> None:
+    now = datetime.now(timezone.utc)
+    cutoff = (now - timedelta(days=cfg.max_age_days)).isoformat()
+    q = """SELECT f.*, s.interval_min, s.fetch_body, s.lang AS src_lang FROM feeds f
+           JOIN sources s ON s.id=f.source_id WHERE f.enabled=1 AND s.enabled=1"""
+    rows = conn.execute(q).fetchall()
+    for f in rows:
+        if source_ids and f["source_id"] not in source_ids:
+            continue
+        if not force and not _due(f["last_attempt"], f["interval_min"], now):
+            stats.feeds_skipped += 1
+            continue
+        try:
+            items, etag, lastmod = _fetch_feed(client, throttle, f, force)
+        except (httpx.HTTPError, FeedParseError) as e:
+            stats.feeds_failed += 1
+            msg = f"{f['source_id']} {f['url']}: {e}"
+            stats.errors.append(msg)
+            log.warning("フィード取得失敗 %s", msg)
+            conn.execute("UPDATE feeds SET last_attempt=?, last_error=?, fail_count=fail_count+1 WHERE url=?",
+                         (now_iso(), str(e)[:500], f["url"]))
+            conn.commit()
+            continue
+        if items is None:   # 304 Not Modified
+            conn.execute("UPDATE feeds SET last_attempt=?, last_success=?, last_error=NULL, fail_count=0 WHERE url=?",
+                         (now_iso(), now_iso(), f["url"]))
+            stats.feeds_ok += 1
+            conn.commit()
+            continue
+        n_new = 0
+        for it in items:
+            if not it.url:
+                continue
+            if it.published_at and it.published_at < cutoff:
+                continue
+            url = canon_url(it.url)
+            sid = lookup_source(conn, url) or f["source_id"]
+            status = "pending" if f["fetch_body"] else "headline"
+            _, new = insert_article(conn, url=url, source_id=sid, origin="sitemap" if f["type"] == "sitemap" else "feed",
+                                    title=it.title, summary=it.summary, published_at=it.published_at,
+                                    author=it.author, lang=it.lang or f["src_lang"], feed_url=f["url"], status=status)
+            n_new += new
+        stats.new_articles += n_new
+        stats.feeds_ok += 1
+        conn.execute("""UPDATE feeds SET last_attempt=?, last_success=?, last_error=NULL, fail_count=0, last_items=?,
+                          etag=?, last_modified=? WHERE url=?""",
+                     (now_iso(), now_iso(), len(items), etag, lastmod, f["url"]))
+        conn.commit()
+        log.info("%s %s: %d件（新規 %d）", f["source_id"], f["label"] or f["url"], len(items), n_new)
+
+
+def _fetch_feed(client: HttpClient, throttle: DomainThrottle, f: sqlite3.Row, force: bool):
+    """フィードを取得して (FeedItem の一覧, ETag, Last-Modified) を返す。304 なら一覧は None."""
+    throttle.wait(f["url"])
+    r = client.get(f["url"], etag=None if force else f["etag"], last_modified=None if force else f["last_modified"])
+    if r.not_modified:
+        return None, None, None
+    if f["type"] == "sitemap":
+        res = parse_sitemap(r.content)
+        if isinstance(res, SitemapIndex):
+            items = []
+            for child in res.urls[:MAX_CHILD_SITEMAPS]:
+                throttle.wait(child)
+                cr = client.get(child)
+                sub = parse_sitemap(cr.content)
+                if isinstance(sub, list):
+                    items.extend(sub)
+            res = items
+    else:
+        res = parse_feed(r.content)
+    return res, r.etag, r.last_modified
+
+
+def fetch_bodies(conn: sqlite3.Connection, cfg: Config, client: HttpClient, throttle: DomainThrottle,
+                 stats: CollectStats, raw: RawStore, limit: int | None = None,
+                 article_ids: list[int] | None = None) -> None:
+    """本文が未取得（または失敗して再試行回数が残っている）記事の本文を取りに行く."""
+    if article_ids:
+        rows = conn.execute(f"SELECT a.*, s.paywall FROM articles a LEFT JOIN sources s ON s.id=a.source_id "
+                            f"WHERE a.id IN ({','.join('?' * len(article_ids))})", article_ids).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT a.*, s.paywall FROM articles a LEFT JOIN sources s ON s.id=a.source_id
+               WHERE a.status='pending' OR (a.status='failed' AND a.fetch_attempts < ?)
+               ORDER BY COALESCE(a.published_at, a.first_seen_at) DESC LIMIT ?""",
+            (cfg.max_body_attempts, limit or cfg.max_bodies)).fetchall()
+    for a in rows:
+        fetch_one_body(conn, cfg, client, throttle, stats, raw, a)
+        conn.commit()
+
+
+def fetch_one_body(conn, cfg, client, throttle, stats, raw, a) -> None:
+    throttle.wait(a["url"])
+    try:
+        r = client.get(a["url"])
+    except httpx.HTTPStatusError as e:
+        code = e.response.status_code
+        if code in (404, 410):
+            conn.execute("UPDATE articles SET status='deleted', last_fetched_at=?, fetch_error=?, updated_at=? WHERE id=?",
+                         (now_iso(), f"HTTP {code}", now_iso(), a["id"]))
+        else:
+            _fail(conn, a, f"HTTP {code}")
+        stats.bodies_failed += 1
+        return
+    except httpx.HTTPError as e:
+        _fail(conn, a, str(e)[:300])
+        stats.bodies_failed += 1
+        return
+    save_page(conn, cfg, raw, a, r.content, r.content_type, origin="auto", stats=stats)
+
+
+def save_page(conn, cfg: Config, raw: RawStore, a, content: bytes, content_type: str | None,
+              origin: str, stats: CollectStats | None = None) -> str:
+    """取得（または送られてきた）HTML を保存して本文を抽出し、記事の状態を更新する。新しい状態を返す."""
+    rel, _ = raw.save(a["source_id"] or "unknown", content, "html")
+    html_text = ex.decode_html(content, content_type)
+    try:
+        x = ex.extract(html_text, a["url"])
+    except Exception as e:  # 抽出ライブラリの想定外の例外で収集全体を止めない
+        log.exception("本文抽出に失敗: %s", a["url"])
+        _fail(conn, a, f"抽出失敗: {e}"[:300])
+        if stats:
+            stats.bodies_failed += 1
+        return "failed"
+    if not x.body:
+        _fail(conn, a, "本文が見つからない")
+        if stats:
+            stats.bodies_failed += 1
+        return "failed"
+    add_version(conn, a["id"], body=x.body, origin=origin, title=x.title, raw_path=rel)
+    status = "ok" if len(x.body) >= cfg.min_body_chars else "partial"
+    canonical = canon_url(x.canonical_url) if x.canonical_url else None
+    if canonical == a["url"]:
+        canonical = None
+    conn.execute(
+        """UPDATE articles SET status=?, title=COALESCE(title, ?), author=COALESCE(author, ?),
+             published_at=COALESCE(published_at, ?), lang=COALESCE(lang, ?), credit=COALESCE(?, credit),
+             canonical_url=COALESCE(?, canonical_url), fetch_attempts=fetch_attempts+1, fetch_error=NULL,
+             last_fetched_at=?, updated_at=? WHERE id=?""",
+        (status, x.title, x.author, x.published_at, x.lang, x.credit, canonical, now_iso(), now_iso(), a["id"]))
+    if stats:
+        if status == "ok":
+            stats.bodies_ok += 1
+        else:
+            stats.bodies_partial += 1
+    return status
+
+
+def _fail(conn, a, msg: str) -> None:
+    conn.execute("""UPDATE articles SET status='failed', fetch_attempts=fetch_attempts+1, fetch_error=?,
+                    last_fetched_at=?, updated_at=? WHERE id=?""", (msg, now_iso(), now_iso(), a["id"]))
