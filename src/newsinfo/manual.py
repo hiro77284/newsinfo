@@ -1,0 +1,73 @@
+"""手動投入: URL の登録（ブラウザから送られた HTML を含む）と SNS 投稿の貼り付け."""
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from pathlib import Path
+
+from .config import Config
+from .rawstore import RawStore
+from .runner import CollectStats, DomainThrottle, fetch_one_body, save_page
+from .sources import ensure_sns_source, resolve_source
+from .store import add_version, get_article_id, insert_article
+from .urls import canon_url
+from .util import now_iso, parse_date, sha256
+
+PLATFORMS = {"x", "facebook", "linkedin", "other"}
+
+
+def add_url(conn: sqlite3.Connection, cfg: Config, url: str, *, html: bytes | None = None,
+            client=None, fetch: bool = True) -> tuple[int, str]:
+    """URL を記事として登録する。html があればそれを本文として保存（origin=browser）、
+    なければ fetch=True のときその場で取得する。(記事 id, 状態) を返す."""
+    url = canon_url(url)
+    sid = resolve_source(conn, url)
+    aid, _ = insert_article(conn, url=url, source_id=sid, origin="browser" if html else "manual")
+    a = conn.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
+    raw = RawStore(cfg.raw_dir)
+    if html is not None:
+        status = save_page(conn, cfg, raw, a, html, None, origin="browser")
+    elif fetch and client is not None:
+        stats = CollectStats()
+        fetch_one_body(conn, cfg, client, DomainThrottle(0), stats, raw, a)
+        status = conn.execute("SELECT status FROM articles WHERE id=?", (aid,)).fetchone()["status"]
+    else:
+        status = a["status"]
+    conn.commit()
+    return aid, status
+
+
+def add_sns_post(conn: sqlite3.Connection, cfg: Config, *, platform: str, author_name: str, body: str,
+                 handle: str | None = None, url: str | None = None, posted_at: str | None = None,
+                 image: Path | None = None) -> tuple[int, bool]:
+    """SNS 投稿の本文を登録する。(記事 id, 新規かどうか) を返す。同じ URL（URL がなければ同じ本文）は1件にまとめる."""
+    if platform not in PLATFORMS:
+        raise ValueError(f"platform は {', '.join(sorted(PLATFORMS))} のいずれかです")
+    body = body.strip()
+    if not body:
+        raise ValueError("本文が空です")
+    key = canon_url(url) if url else f"manual:sns/{platform}/{sha256(author_name + chr(0) + body)[:16]}"
+    existed = get_article_id(conn, key) is not None
+    sid = ensure_sns_source(conn, platform, author_name, handle)
+    posted = parse_date(posted_at) if posted_at else None
+    if posted_at and not posted:
+        raise ValueError(f"投稿日時を解釈できません: {posted_at}（例: 2026-12-13T08:30+09:00）")
+    title = body.splitlines()[0][:80]
+    aid, _ = insert_article(conn, url=key, source_id=sid, origin="manual", kind="sns_post", title=title,
+                            published_at=posted or now_iso(), author=author_name, status="ok")
+    add_version(conn, aid, body=body, origin="manual", title=title)
+    img_rel = None
+    if image:
+        dest_dir = cfg.images_dir / "sns"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest = dest_dir / f"{aid}_{sha256(image.read_bytes())[:12]}{image.suffix.lower()}"
+        shutil.copyfile(image, dest)
+        img_rel = str(dest.relative_to(cfg.data_dir))
+    conn.execute(
+        """INSERT INTO sns_posts (article_id, platform, author_name, author_handle, posted_at, image_path)
+           VALUES (?,?,?,?,?,?) ON CONFLICT(article_id) DO UPDATE SET
+             author_handle=COALESCE(excluded.author_handle, author_handle),
+             posted_at=COALESCE(excluded.posted_at, posted_at), image_path=COALESCE(excluded.image_path, image_path)""",
+        (aid, platform, author_name, handle, posted, img_rel))
+    conn.commit()
+    return aid, not existed

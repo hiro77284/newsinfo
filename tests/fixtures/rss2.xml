@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel><title>BBC News - World</title>
+<item><title><![CDATA[EU leaders agree new sanctions package]]></title>
+<description><![CDATA[The package targets <b>energy</b> exports.]]></description>
+<link>https://www.bbc.com/news/articles/abc123?at_medium=RSS&amp;at_campaign=rss</link>
+<guid isPermaLink="false">https://www.bbc.com/news/articles/abc123#0</guid>
+<pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate></item>
+<item><title>Old story</title><link>https://www.bbc.com/news/articles/old1</link>
+<pubDate>Mon, 01 Jan 2024 10:00:00 GMT</pubDate></item>
+<item><title>Ceasefire talks resume</title><link>https://www.bbc.com/news/articles/def456</link>
+<pubDate>Sat, 12 Dec 2026 12:30:00 GMT</pubDate></item>
+</channel></rss>

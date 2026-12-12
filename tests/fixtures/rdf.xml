@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns="http://purl.org/rss/1.0/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel rdf:about="https://xtech.nikkei.com/"><title>日経クロステック</title></channel>
+<item rdf:about="https://xtech.nikkei.com/atcl/nxt/news/24/01234/">
+<title>大手企業でランサムウエア被害</title><link>https://xtech.nikkei.com/atcl/nxt/news/24/01234/</link>
+<description>システム障害が続いている。</description><dc:date>2026-12-12T09:00:00+09:00</dc:date></item>
+</rdf:RDF>
