@@ -99,6 +99,18 @@ sources:
         link_pattern: '/press/\d{4}/\d{2}/\d{11}/\d{11}\.html$'
         date_pattern: '/(?P<date>\d{8})\d{3}/'
 
+  - id: meti-journal
+    name: METI Journal（経済産業省）
+    kind: gov
+    lang: ja
+    primary: true
+    reliability: high
+    domains: [journal.meti.go.jp]
+    fetch: {interval: 6h, body: true}
+    notes: 経産省の政策広報誌。ニュースリリースではなく政策の解説・特集
+    feeds:   # 要確認: RSS の URL（RSS 配信ページ journal.meti.go.jp/new-rss/ に載っているもの）
+      - {url: "https://journal.meti.go.jp/feed/", label: 新着}
+
   - id: nikkei-xtech
     name: 日経クロステック
     kind: newspaper
