@@ -113,6 +113,48 @@ def _atom_entry(e: ET.Element) -> FeedItem:
     )
 
 
+def parse_links(content: bytes, base_url: str, link_pattern: str, date_pattern: str | None = None) -> list[FeedItem]:
+    """一覧ページの HTML から、link_pattern（正規表現）に合うリンクを記事として取り出す（RSS がないサイト用）.
+
+    date_pattern を指定すると、URL から日付（YYYYMMDD の名前付きグループ date）を取り出して公開日にする。
+    """
+    from urllib.parse import urljoin
+
+    text = content.decode("utf-8", "replace")
+    pat = re.compile(link_pattern)
+    dpat = re.compile(date_pattern) if date_pattern else None
+    seen: set[str] = set()
+    items = []
+    for m in re.finditer(r"<a\b[^>]*?href=[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", text, re.S | re.I):
+        url = urljoin(base_url, html.unescape(m.group(1)))
+        if not pat.search(url) or url in seen:
+            continue
+        title = clean_html(m.group(2), 500)
+        if not title:
+            continue
+        seen.add(url)
+        pub = None
+        if dpat:
+            dm = dpat.search(url)
+            if dm:
+                d = dm.group("date")
+                pub = parse_date(f"{d[:4]}-{d[4:6]}-{d[6:8]}T12:00:00+09:00")
+        items.append(FeedItem(url=url, title=title, published_at=pub))
+    return items
+
+
+def parse_any(content: bytes, type_: str, url: str, options: dict | None = None):
+    """フィードの種類に応じて解析する。sitemap のインデックスなら SitemapIndex を返す."""
+    if type_ == "sitemap":
+        return parse_sitemap(content)
+    if type_ == "links":
+        o = options or {}
+        if not o.get("link_pattern"):
+            raise FeedParseError("type: links には link_pattern が必要です")
+        return parse_links(content, url, o["link_pattern"], o.get("date_pattern"))
+    return parse_feed(content)
+
+
 def parse_sitemap(content: bytes) -> list[FeedItem] | SitemapIndex:
     """ニュースサイトマップ（urlset）なら記事一覧、インデックス（sitemapindex）なら子の URL 一覧を返す."""
     root = _root(content)

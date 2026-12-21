@@ -19,9 +19,10 @@ PAYWALL = {"none", "partial", "full"}
 @dataclass
 class FeedDef:
     url: str
-    type: str = "rss"          # rss（RSS/Atom/RDF 自動判別）/ sitemap（ニュースサイトマップ）
+    type: str = "rss"          # rss（RSS/Atom/RDF 自動判別）/ sitemap（ニュースサイトマップ）/ links（一覧ページ）
     label: str | None = None
     enabled: bool = True
+    options: dict = field(default_factory=dict)   # links の link_pattern / date_pattern
 
 
 @dataclass
@@ -79,8 +80,19 @@ def load_sources(path: Path) -> list[SourceDef]:
         for fd in s.get("feeds") or []:
             if isinstance(fd, str):
                 fd = {"url": fd}
-            feeds.append(FeedDef(url=fd["url"], type=fd.get("type", "rss"), label=fd.get("label"),
-                                 enabled=bool(fd.get("enabled", True))))
+            typ = fd.get("type", "rss")
+            if typ not in ("rss", "sitemap", "links"):
+                raise ValueError(f"{sid}: feeds の type が不正です: {typ}（rss / sitemap / links）")
+            opts = {k: fd[k] for k in ("link_pattern", "date_pattern") if fd.get(k)}
+            if typ == "links" and "link_pattern" not in opts:
+                raise ValueError(f"{sid}: type: links のフィードには link_pattern が必要です（{fd['url']}）")
+            for k, v in opts.items():
+                try:
+                    re.compile(v)
+                except re.error as e:
+                    raise ValueError(f"{sid}: {k} の正規表現が不正です: {v!r}（{e}）") from e
+            feeds.append(FeedDef(url=fd["url"], type=typ, label=fd.get("label"),
+                                 enabled=bool(fd.get("enabled", True)), options=opts))
         out.append(SourceDef(
             id=sid, name=s.get("name") or sid, kind=kind, lang=s.get("lang"),
             primary=bool(s.get("primary", False)), reliability=s.get("reliability"),
@@ -128,10 +140,11 @@ def sync_sources(conn: sqlite3.Connection, defs: list[SourceDef]) -> None:
                          "ON CONFLICT(domain) DO UPDATE SET source_id=excluded.source_id", (key, d.id))
         for fd in d.feeds:
             conn.execute(
-                """INSERT INTO feeds (url, source_id, type, label, enabled) VALUES (?,?,?,?,?)
+                """INSERT INTO feeds (url, source_id, type, label, enabled, options) VALUES (?,?,?,?,?,?)
                    ON CONFLICT(url) DO UPDATE SET source_id=excluded.source_id, type=excluded.type,
-                     label=excluded.label, enabled=excluded.enabled""",
-                (fd.url, d.id, fd.type, fd.label, int(fd.enabled and d.enabled)))
+                     label=excluded.label, enabled=excluded.enabled, options=excluded.options""",
+                (fd.url, d.id, fd.type, fd.label, int(fd.enabled and d.enabled),
+                 json.dumps(fd.options, ensure_ascii=False) if fd.options else None))
     # 台帳から消えたもの
     feed_urls = {fd.url for d in defs for fd in d.feeds}
     for r in conn.execute("SELECT url FROM feeds").fetchall():

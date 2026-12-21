@@ -43,3 +43,22 @@ def test_registrable_domain():
     assert registrable_domain("news.bbc.co.uk") == "bbc.co.uk"
     assert registrable_domain("www3.nhk.or.jp") == "nhk.or.jp"
     assert registrable_domain("jp.reuters.com") == "reuters.com"
+
+
+def test_links():
+    from newsinfo.feeds import parse_links
+    items = parse_links(fixture("meti_press.html"), "https://www.meti.go.jp/press/index.html",
+                        r"/press/\d{4}/\d{2}/\d{11}/\d{11}\.html$", r"/(?P<date>\d{8})\d{3}/")
+    # 重複・パターン外・文字のないリンクは除く。相対 URL は一覧ページ基準で解決する
+    assert [i.url for i in items] == [
+        "https://www.meti.go.jp/press/2026/12/20261219002/20261219002.html",
+        "https://www.meti.go.jp/press/2026/12/20261218001/20261218001.html",
+    ]
+    assert items[0].title == "半導体・デジタル産業戦略を改定しました"
+    assert items[0].published_at == "2026-12-19T03:00:00+00:00"
+
+
+def test_naive_date_is_japan_time():
+    from newsinfo.util import parse_date
+    assert parse_date("2026-12-21T17:40:00") == "2026-12-21T08:40:00+00:00"
+    assert parse_date("Sat, 12 Dec 2026 10:00:00 GMT") == "2026-12-12T10:00:00+00:00"

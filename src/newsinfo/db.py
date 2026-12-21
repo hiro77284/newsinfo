@@ -36,8 +36,9 @@ CREATE TABLE IF NOT EXISTS source_domains (
 CREATE TABLE IF NOT EXISTS feeds (
   url TEXT PRIMARY KEY,
   source_id TEXT NOT NULL REFERENCES sources(id),
-  type TEXT NOT NULL DEFAULT 'rss',      -- rss / sitemap
+  type TEXT NOT NULL DEFAULT 'rss',      -- rss / sitemap / links
   label TEXT,
+  options TEXT,                          -- JSON: links の link_pattern / date_pattern
   enabled INTEGER NOT NULL DEFAULT 1,
   etag TEXT,
   last_modified TEXT,
@@ -116,4 +117,6 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}
     if "exclude_urls" not in cols:
         conn.execute("ALTER TABLE sources ADD COLUMN exclude_urls TEXT")
-        conn.commit()
+    if "options" not in {r["name"] for r in conn.execute("PRAGMA table_info(feeds)")}:
+        conn.execute("ALTER TABLE feeds ADD COLUMN options TEXT")
+    conn.commit()

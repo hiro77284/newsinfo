@@ -13,7 +13,7 @@ import httpx
 
 from . import extract as ex
 from .config import Config
-from .feeds import FeedParseError, SitemapIndex, parse_feed, parse_sitemap
+from .feeds import FeedParseError, SitemapIndex, parse_any, parse_sitemap
 from .httpclient import HttpClient
 from .rawstore import RawStore
 from .sources import lookup_source
@@ -152,7 +152,8 @@ def _fetch_feed(client: HttpClient, throttle: DomainThrottle, f: sqlite3.Row, fo
                     items.extend(sub)
             res = items
     else:
-        res = parse_feed(r.content)
+        opts = json.loads(f["options"]) if f["options"] else None
+        res = parse_any(r.content, f["type"], r.url, opts)
     return res, r.etag, r.last_modified
 
 

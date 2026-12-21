@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .config import load_config
 from .db import connect
-from .feeds import FeedParseError, SitemapIndex, parse_feed, parse_sitemap
+from .feeds import SitemapIndex, parse_any
 from .manual import PLATFORMS, add_sns_post, add_url
 from .rawstore import RawStore
 from .runner import CollectStats, DomainThrottle, collect_feeds, fetch_bodies, make_client
@@ -236,10 +236,13 @@ def check_sources(cfg, only: list[str] | None) -> int:
                 print(f"- {d.id}: フィードなし（手動投入・検索フィードのみ）")
             for fd in d.feeds:
                 label = f"{d.id} {fd.label or ''}".strip()
+                if not (fd.enabled and d.enabled):
+                    print(f"- {label}: 無効（enabled: false）")
+                    continue
                 try:
                     throttle.wait(fd.url)
                     r = client.get(fd.url)
-                    res = parse_sitemap(r.content) if fd.type == "sitemap" else parse_feed(r.content)
+                    res = parse_any(r.content, fd.type, r.url, fd.options)
                     if isinstance(res, SitemapIndex):
                         print(f"○ {label}: サイトマップのインデックス（子 {len(res.urls)} 件） 先頭: {res.urls[:1]}")
                         continue
