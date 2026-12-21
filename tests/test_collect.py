@@ -113,7 +113,7 @@ def test_sources_yaml_example_loads():
     assert reuters.fetch_body is False and reuters.feeds[0].type == "sitemap"
     meti = next(d for d in defs if d.id == "meti")
     links = [f for f in meti.feeds if f.type == "links"][0]
-    assert links.enabled and "link_pattern" in links.options
+    assert not links.enabled and "link_pattern" in links.options
     assert not [f for f in meti.feeds if f.type == "rss"][0].enabled
 
 

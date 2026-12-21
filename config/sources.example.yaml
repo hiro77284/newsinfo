@@ -87,13 +87,29 @@ sources:
     domains: [meti.go.jp]
     fetch: {interval: 3h, body: true}
     feeds:
-      # 2026-12-21: Atom は 2026-06-19 で更新が止まっていたため無効。代わりにニュースリリース一覧のページを読む（要確認）
+      # 2026-12-21: Atom は 2026-06-19 で更新が止まっている。経産省の RSS 配信ページには
+      # 「RSS による更新情報の配信は現在調整中のため提供しておりません」とある。
+      # 一覧ページも自動取得は 403 で拒否されるため、どちらも無効。配信が再開されたら enabled を外す。
+      # 当面のニュースリリースの見出しは Step 4 の検索フィード（site:meti.go.jp）で拾う
       - {url: "https://www.meti.go.jp/ml_index_release_atom.xml", label: ニュースリリース(Atom), enabled: false}
       - url: "https://www.meti.go.jp/press/index.html"
         type: links
         label: ニュースリリース
+        enabled: false
         link_pattern: '/press/\d{4}/\d{2}/\d{11}/\d{11}\.html$'
         date_pattern: '/(?P<date>\d{8})\d{3}/'
+
+  - id: meti-journal
+    name: METI Journal（経済産業省）
+    kind: gov
+    lang: ja
+    primary: true
+    reliability: high
+    domains: [journal.meti.go.jp]
+    fetch: {interval: 6h, body: true}
+    notes: 経産省の政策広報誌。ニュースリリースではなく政策の解説・特集
+    feeds:   # 要確認: RSS の URL（RSS 配信ページ journal.meti.go.jp/new-rss/ に載っているもの）
+      - {url: "https://journal.meti.go.jp/feed/", label: 新着}
 
   - id: nikkei-xtech
     name: 日経クロステック
