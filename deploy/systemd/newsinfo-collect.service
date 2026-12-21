@@ -1,0 +1,19 @@
+# newsinfo の収集（フィード取得 → 記事登録 → 本文取得）
+[Unit]
+Description=newsinfo collect
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=newsinfo
+Group=newsinfo
+EnvironmentFile=/etc/newsinfo/newsinfo.env
+ExecStart=/envs/newsinfo/bin/newsinfo -c /etc/newsinfo/config.yaml collect
+Nice=10
+TimeoutStartSec=50min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/newsinfo
+PrivateTmp=yes

@@ -1,0 +1,109 @@
+"""SQLite のスキーマ（Step 1: 情報源・フィード・記事・版・SNS 投稿）."""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+SCHEMA = """
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+
+-- 情報源（sources.yaml から同期。未登録ドメインは auto=1 で自動登録）
+CREATE TABLE IF NOT EXISTS sources (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'unknown',  -- wire / newspaper / broadcaster / gov / company / blog / sns / unknown
+  lang TEXT,
+  primary_src INTEGER NOT NULL DEFAULT 0,
+  reliability TEXT,                      -- high / medium / low
+  paywall TEXT NOT NULL DEFAULT 'none',  -- none / partial / full
+  fetch_body INTEGER NOT NULL DEFAULT 1, -- 自動で本文を取りに行くか
+  interval_min INTEGER NOT NULL DEFAULT 60,
+  notes TEXT,
+  auto INTEGER NOT NULL DEFAULT 0,       -- 1 = 自動登録（未分類）
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS source_domains (
+  domain TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL REFERENCES sources(id)
+);
+
+-- フィード（RSS/Atom/RDF、ニュースサイトマップ）ごとの取得状態
+CREATE TABLE IF NOT EXISTS feeds (
+  url TEXT PRIMARY KEY,
+  source_id TEXT NOT NULL REFERENCES sources(id),
+  type TEXT NOT NULL DEFAULT 'rss',      -- rss / sitemap
+  label TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  etag TEXT,
+  last_modified TEXT,
+  last_attempt TEXT,
+  last_success TEXT,
+  last_error TEXT,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  last_items INTEGER
+);
+
+-- 記事（URL 1つ = 1行）
+CREATE TABLE IF NOT EXISTS articles (
+  id INTEGER PRIMARY KEY,
+  url TEXT NOT NULL UNIQUE,              -- 正規化済み URL（SNS 投稿で URL がなければ manual:sns/<hash>）
+  canonical_url TEXT,                    -- ページの <link rel=canonical>
+  source_id TEXT REFERENCES sources(id),
+  kind TEXT NOT NULL DEFAULT 'article',  -- article / sns_post / press_release
+  lang TEXT,
+  title TEXT,
+  summary TEXT,                          -- フィードの説明文
+  author TEXT,
+  credit TEXT,                           -- 「共同」「Reuters」等の配信元クレジット
+  published_at TEXT,
+  origin TEXT NOT NULL,                  -- feed / sitemap / manual / browser
+  feed_url TEXT,
+  status TEXT NOT NULL DEFAULT 'pending',-- pending / ok / partial / headline / failed / deleted
+  fetch_attempts INTEGER NOT NULL DEFAULT 0,
+  fetch_error TEXT,
+  first_seen_at TEXT NOT NULL,
+  last_fetched_at TEXT,
+  updated_at TEXT NOT NULL,
+  story_id INTEGER                       -- Step 2 で使う
+);
+CREATE INDEX IF NOT EXISTS idx_articles_status ON articles(status);
+CREATE INDEX IF NOT EXISTS idx_articles_published ON articles(published_at);
+CREATE INDEX IF NOT EXISTS idx_articles_source ON articles(source_id);
+
+-- 本文の版（内容が変わるたびに1行）
+CREATE TABLE IF NOT EXISTS article_versions (
+  id INTEGER PRIMARY KEY,
+  article_id INTEGER NOT NULL REFERENCES articles(id),
+  fetched_at TEXT NOT NULL,
+  origin TEXT NOT NULL,                  -- auto / browser / manual
+  body_hash TEXT NOT NULL,
+  title TEXT,
+  body TEXT NOT NULL,
+  chars INTEGER NOT NULL,
+  raw_path TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_versions_article ON article_versions(article_id);
+
+-- SNS 投稿の付帯情報（手動貼り付け）
+CREATE TABLE IF NOT EXISTS sns_posts (
+  article_id INTEGER PRIMARY KEY REFERENCES articles(id),
+  platform TEXT NOT NULL,                -- x / facebook / linkedin / other
+  author_name TEXT NOT NULL,
+  author_handle TEXT,
+  posted_at TEXT,
+  image_path TEXT
+);
+"""
+
+
+def connect(path: Path) -> sqlite3.Connection:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.executescript(SCHEMA)
+    return conn

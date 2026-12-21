@@ -1,0 +1,167 @@
+"""情報源台帳（sources.yaml）の読み込みと DB への同期、URL からの情報源の判定."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from .urls import domain_candidates, host_of, registrable_domain
+from .util import now_iso
+
+KINDS = {"wire", "newspaper", "broadcaster", "gov", "company", "blog", "sns", "unknown", "other"}
+PAYWALL = {"none", "partial", "full"}
+
+
+@dataclass
+class FeedDef:
+    url: str
+    type: str = "rss"          # rss（RSS/Atom/RDF 自動判別）/ sitemap（ニュースサイトマップ）
+    label: str | None = None
+    enabled: bool = True
+
+
+@dataclass
+class SourceDef:
+    id: str
+    name: str
+    kind: str = "unknown"
+    lang: str | None = None
+    primary: bool = False
+    reliability: str | None = None
+    paywall: str = "none"
+    fetch_body: bool = True
+    interval_min: int = 60
+    domains: list[str] = field(default_factory=list)       # example.com（サブドメインも含む）
+    url_prefixes: list[str] = field(default_factory=list)  # note.com/someone のようにパスで区別する場合
+    feeds: list[FeedDef] = field(default_factory=list)
+    notes: str | None = None
+    enabled: bool = True
+
+
+def _interval(v) -> int:
+    """'30m' / '1h' / '1d' / 数値（分）を分に直す."""
+    if v is None:
+        return 60
+    if isinstance(v, (int, float)):
+        return int(v)
+    m = re.fullmatch(r"\s*(\d+)\s*([mhd]?)\s*", str(v))
+    if not m:
+        raise ValueError(f"interval の形式が不正です: {v!r}（例: 30m, 1h, 1d）")
+    n, unit = int(m.group(1)), m.group(2) or "m"
+    return n * {"m": 1, "h": 60, "d": 1440}[unit]
+
+
+def load_sources(path: Path) -> list[SourceDef]:
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    out: list[SourceDef] = []
+    seen: set[str] = set()
+    for i, s in enumerate(raw.get("sources") or []):
+        sid = str(s.get("id") or "").strip()
+        if not sid:
+            raise ValueError(f"sources[{i}] に id がありません")
+        if sid in seen:
+            raise ValueError(f"情報源 id が重複しています: {sid}")
+        seen.add(sid)
+        kind = s.get("kind", "unknown")
+        if kind not in KINDS:
+            raise ValueError(f"{sid}: kind が不正です: {kind}（{', '.join(sorted(KINDS))}）")
+        paywall = s.get("paywall", "none")
+        if paywall not in PAYWALL:
+            raise ValueError(f"{sid}: paywall が不正です: {paywall}")
+        fetch = s.get("fetch") or {}
+        feeds = []
+        for fd in s.get("feeds") or []:
+            if isinstance(fd, str):
+                fd = {"url": fd}
+            feeds.append(FeedDef(url=fd["url"], type=fd.get("type", "rss"), label=fd.get("label"),
+                                 enabled=bool(fd.get("enabled", True))))
+        out.append(SourceDef(
+            id=sid, name=s.get("name") or sid, kind=kind, lang=s.get("lang"),
+            primary=bool(s.get("primary", False)), reliability=s.get("reliability"),
+            paywall=paywall, fetch_body=bool(fetch.get("body", True)),
+            interval_min=_interval(fetch.get("interval")),
+            domains=[d.lower().removeprefix("www.") for d in s.get("domains") or []],
+            url_prefixes=[p.lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
+                          for p in s.get("url_prefixes") or []],
+            feeds=feeds, notes=s.get("notes"), enabled=bool(s.get("enabled", True)),
+        ))
+    return out
+
+
+def sync_sources(conn: sqlite3.Connection, defs: list[SourceDef]) -> None:
+    """台帳の内容を DB に反映する。台帳から消えた情報源・フィードは無効にする（記事は残す）."""
+    now = now_iso()
+    ids = {d.id for d in defs}
+    for d in defs:
+        conn.execute(
+            """INSERT INTO sources (id, name, kind, lang, primary_src, reliability, paywall, fetch_body,
+                 interval_min, notes, auto, enabled, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, lang=excluded.lang,
+                 primary_src=excluded.primary_src, reliability=excluded.reliability, paywall=excluded.paywall,
+                 fetch_body=excluded.fetch_body, interval_min=excluded.interval_min, notes=excluded.notes,
+                 auto=0, enabled=excluded.enabled, updated_at=excluded.updated_at""",
+            (d.id, d.name, d.kind, d.lang, int(d.primary), d.reliability, d.paywall, int(d.fetch_body),
+             d.interval_min, d.notes, int(d.enabled), now, now))
+        for key in d.domains + d.url_prefixes:
+            conn.execute("INSERT INTO source_domains (domain, source_id) VALUES (?,?) "
+                         "ON CONFLICT(domain) DO UPDATE SET source_id=excluded.source_id", (key, d.id))
+        for fd in d.feeds:
+            conn.execute(
+                """INSERT INTO feeds (url, source_id, type, label, enabled) VALUES (?,?,?,?,?)
+                   ON CONFLICT(url) DO UPDATE SET source_id=excluded.source_id, type=excluded.type,
+                     label=excluded.label, enabled=excluded.enabled""",
+                (fd.url, d.id, fd.type, fd.label, int(fd.enabled and d.enabled)))
+    # 台帳から消えたもの
+    feed_urls = {fd.url for d in defs for fd in d.feeds}
+    for r in conn.execute("SELECT url FROM feeds").fetchall():
+        if r["url"] not in feed_urls:
+            conn.execute("UPDATE feeds SET enabled=0 WHERE url=?", (r["url"],))
+    for r in conn.execute("SELECT id FROM sources WHERE auto=0").fetchall():
+        if r["id"] not in ids:
+            conn.execute("UPDATE sources SET enabled=0 WHERE id=?", (r["id"],))
+    conn.commit()
+
+
+def lookup_source(conn: sqlite3.Connection, url: str) -> str | None:
+    """URL の情報源 id を返す。パスの前方一致（note.com/著者）→ ドメイン（親ドメインも順に）の順で探す."""
+    host = host_of(url)
+    path = url.split(host, 1)[-1].split("?", 1)[0].strip("/").lower()
+    segs = [s for s in path.split("/") if s]
+    keys = [host + "/" + "/".join(segs[:i]) for i in range(min(len(segs), 3), 0, -1)]
+    keys += domain_candidates(host)
+    for k in keys:
+        r = conn.execute("SELECT source_id FROM source_domains WHERE domain=?", (k,)).fetchone()
+        if r:
+            return r["source_id"]
+    return None
+
+
+def resolve_source(conn: sqlite3.Connection, url: str, kind: str = "unknown", name: str | None = None) -> str:
+    """URL の情報源を返す。台帳になければ 'auto:<ドメイン>' として自動登録する（未分類）."""
+    sid = lookup_source(conn, url)
+    if sid:
+        return sid
+    dom = registrable_domain(host_of(url))
+    sid = f"auto:{dom}"
+    now = now_iso()
+    conn.execute(
+        "INSERT OR IGNORE INTO sources (id, name, kind, auto, created_at, updated_at) VALUES (?,?,?,1,?,?)",
+        (sid, name or dom, kind, now, now))
+    conn.execute("INSERT OR IGNORE INTO source_domains (domain, source_id) VALUES (?,?)", (dom, sid))
+    return sid
+
+
+def ensure_sns_source(conn: sqlite3.Connection, platform: str, author_name: str, handle: str | None) -> str:
+    """SNS 投稿者を情報源として登録する（sns:<platform>:<handle or name>）."""
+    key = (handle or author_name).lstrip("@").strip()
+    sid = f"sns:{platform}:{key}"
+    now = now_iso()
+    conn.execute(
+        "INSERT OR IGNORE INTO sources (id, name, kind, auto, created_at, updated_at) VALUES (?,?,'sns',1,?,?)",
+        (sid, author_name, now, now))
+    return sid
