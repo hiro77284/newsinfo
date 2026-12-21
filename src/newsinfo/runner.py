@@ -1,7 +1,9 @@
 """収集の実行: フィード取得 → 記事登録 → 本文取得."""
 from __future__ import annotations
 
+import json
 import logging
+import re
 import sqlite3
 import time
 from dataclasses import dataclass, field
@@ -61,6 +63,13 @@ def make_client(cfg: Config, transport: httpx.BaseTransport | None = None) -> Ht
                       backoff_base=float(h.get("backoff_base", 5)), transport=transport)
 
 
+def exclude_patterns(conn: sqlite3.Connection, source_id: str) -> list[re.Pattern]:
+    r = conn.execute("SELECT exclude_urls FROM sources WHERE id=?", (source_id,)).fetchone()
+    if not r or not r["exclude_urls"]:
+        return []
+    return [re.compile(p) for p in json.loads(r["exclude_urls"])]
+
+
 def _due(last_attempt: str | None, interval_min: int, now: datetime) -> bool:
     if not last_attempt:
         return True
@@ -98,15 +107,19 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
             stats.feeds_ok += 1
             conn.commit()
             continue
-        n_new = 0
+        n_new = n_old = 0
+        excludes = exclude_patterns(conn, f["source_id"])
         for it in items:
             if not it.url:
                 continue
             if it.published_at and it.published_at < cutoff:
+                n_old += 1
                 continue
             url = canon_url(it.url)
             sid = lookup_source(conn, url) or f["source_id"]
             status = "pending" if f["fetch_body"] else "headline"
+            if any(p.search(url) for p in excludes):
+                status = "headline"   # 動画ページなど本文のないページは見出しだけ残す
             _, new = insert_article(conn, url=url, source_id=sid, origin="sitemap" if f["type"] == "sitemap" else "feed",
                                     title=it.title, summary=it.summary, published_at=it.published_at,
                                     author=it.author, lang=it.lang or f["src_lang"], feed_url=f["url"], status=status)
@@ -117,7 +130,8 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
                           etag=?, last_modified=? WHERE url=?""",
                      (now_iso(), now_iso(), len(items), etag, lastmod, f["url"]))
         conn.commit()
-        log.info("%s %s: %d件（新規 %d）", f["source_id"], f["label"] or f["url"], len(items), n_new)
+        log.info("%s %s: %d件（新規 %d%s）", f["source_id"], f["label"] or f["url"], len(items), n_new,
+                 f"、{cfg.max_age_days}日より古いもの {n_old}" if n_old else "")
 
 
 def _fetch_feed(client: HttpClient, throttle: DomainThrottle, f: sqlite3.Row, force: bool):
@@ -155,7 +169,16 @@ def fetch_bodies(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thro
                WHERE a.status='pending' OR (a.status='failed' AND a.fetch_attempts < ?)
                ORDER BY COALESCE(a.published_at, a.first_seen_at) DESC LIMIT ?""",
             (cfg.max_body_attempts, limit or cfg.max_bodies)).fetchall()
+    excludes: dict[str, list[re.Pattern]] = {}
     for a in rows:
+        sid = a["source_id"] or ""
+        if sid not in excludes:
+            excludes[sid] = exclude_patterns(conn, sid)
+        if not article_ids and any(p.search(a["url"]) for p in excludes[sid]):
+            # 台帳で除外した URL（動画ページなど）。以前に登録された分も見出しだけにする
+            conn.execute("UPDATE articles SET status='headline', updated_at=? WHERE id=?", (now_iso(), a["id"]))
+            conn.commit()
+            continue
         fetch_one_body(conn, cfg, client, throttle, stats, raw, a)
         conn.commit()
 

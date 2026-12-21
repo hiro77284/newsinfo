@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS sources (
   fetch_body INTEGER NOT NULL DEFAULT 1, -- 自動で本文を取りに行くか
   interval_min INTEGER NOT NULL DEFAULT 60,
   notes TEXT,
+  exclude_urls TEXT,                     -- JSON: 本文を取りに行かない URL の正規表現（動画ページなど）
   auto INTEGER NOT NULL DEFAULT 0,       -- 1 = 自動登録（未分類）
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -106,4 +107,13 @@ def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """既存の DB に後から足した列を追加する."""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}
+    if "exclude_urls" not in cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN exclude_urls TEXT")
+        conn.commit()

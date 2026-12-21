@@ -76,7 +76,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("trafilatura").setLevel(logging.WARNING)
+    # trafilatura は本文のないページ（動画など）で "discarding data" を WARNING で出す。
+    # 本文が取れなかったことは記事の状態（取得失敗）で分かるので、ここでは ERROR 以上だけ出す
+    logging.getLogger("trafilatura").setLevel(logging.ERROR)
     cfg = load_config(args.config)
     conn = connect(cfg.db_path)
     tz = ZoneInfo(cfg.timezone)
@@ -243,7 +245,12 @@ def check_sources(cfg, only: list[str] | None) -> int:
                         continue
                     latest = max((i.published_at or "" for i in res), default="")
                     first = res[0].title if res else "-"
-                    print(f"○ {label}: {len(res)}件　最新 {latest or '-'}　例: {first}")
+                    old = latest and latest < (datetime.now(timezone.utc) - timedelta(days=cfg.max_age_days)).isoformat()
+                    mark = "△" if old else "○"
+                    note = f"　※最新の記事が {cfg.max_age_days} 日より前です。更新が止まったフィードかもしれません" if old else ""
+                    print(f"{mark} {label}: {len(res)}件　最新 {latest or '-'}　例: {first}{note}")
+                    if old:
+                        bad += 1
                 except Exception as e:  # 確認用なので種類を問わず表示して続ける
                     bad += 1
                     print(f"× {label}: {type(e).__name__}: {str(e)[:150]}　({fd.url})")

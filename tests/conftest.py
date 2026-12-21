@@ -21,6 +21,7 @@ sources:
     primary: true
     domains: [bbc.co.uk, bbc.com]
     fetch: {interval: 1h, body: true}
+    exclude_urls: ["/news/videos/"]
     feeds:
       - {url: "https://feeds.bbci.co.uk/news/world/rss.xml", label: World}
   - id: wire

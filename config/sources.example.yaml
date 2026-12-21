@@ -12,6 +12,7 @@
 #   fetch.interval  フィードの取得間隔（30m / 1h / 1d）
 #   fetch.body      自動で本文を取りに行くか（false なら見出し・URL・冒頭のみ）
 #   feeds        type: rss（RSS/Atom/RDF を自動判別）または sitemap（ニュースサイトマップ）
+#   exclude_urls 本文を取りに行かない URL の正規表現（動画ページなど）。見出し・URL だけ残す
 #
 # 「要確認」のフィードは 2026-12 時点で提供状況を確かめられていないもの。
 # `newsinfo check-sources` で取得できるかを確かめ、使えないものは enabled: false にする。
@@ -39,6 +40,7 @@ sources:
     reliability: high
     domains: [bbc.co.uk, bbc.com]
     fetch: {interval: 1h, body: true}
+    exclude_urls: ["/news/videos/", "/sounds/", "/iplayer/", "/news/live/"]   # 動画・音声・ライブ更新のページ
     feeds:
       - {url: "https://feeds.bbci.co.uk/news/world/rss.xml", label: World}
       - {url: "https://feeds.bbci.co.uk/news/business/rss.xml", label: Business}
