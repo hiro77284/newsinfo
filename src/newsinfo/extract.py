@@ -63,8 +63,18 @@ def decode_html(content: bytes, content_type: str | None = None) -> str:
     return content.decode("utf-8", "replace")
 
 
+def _import_trafilatura():
+    # trafilatura は読み込み時に urllib3 の SOCKS 対応を試し、PySocks がないと DependencyWarning を出す。
+    # newsinfo は trafilatura の取得機能（プロキシを含む）を使わないので、この警告だけを抑える。
+    import warnings
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*SOCKS support in urllib3.*")
+        import trafilatura
+    return trafilatura
+
+
 def extract(html_text: str, url: str | None = None) -> Extracted:
-    import trafilatura
+    trafilatura = _import_trafilatura()
     from .util import parse_date
 
     doc = trafilatura.bare_extraction(html_text, url=url, with_metadata=True, include_comments=False,
