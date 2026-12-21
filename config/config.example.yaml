@@ -1,6 +1,7 @@
 # newsinfo の設定（サーバでは /etc/newsinfo/config.yaml）
 data_dir: /var/lib/newsinfo          # DB・取得した原本・画像
 sources_file: /etc/newsinfo/sources.yaml
+themes_file: /etc/newsinfo/themes.yaml
 timezone: Asia/Tokyo
 user_agent: "newsinfo/0.1 (personal news clipping tool)"
 

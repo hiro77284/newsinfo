@@ -99,6 +99,53 @@ CREATE TABLE IF NOT EXISTS sns_posts (
   posted_at TEXT,
   image_path TEXT
 );
+
+-- 記事群: 同じ内容の記事の束（転載・改版・見出し違い）
+CREATE TABLE IF NOT EXISTS stories (
+  id INTEGER PRIMARY KEY,
+  lead_article_id INTEGER REFERENCES articles(id),  -- 代表記事（最初に出た一次情報源の記事）
+  title TEXT,
+  first_published_at TEXT NOT NULL,
+  last_published_at TEXT NOT NULL,
+  simhash INTEGER,                       -- 本文の SimHash（64bit、符号付きで保存）
+  title_key TEXT,                        -- 見出しだけの記事の照合用（正規化した見出し）
+  n_articles INTEGER NOT NULL DEFAULT 1,
+  n_sources INTEGER NOT NULL DEFAULT 1,
+  matched_at TEXT,                       -- テーマ・事案と最後に照合した時刻
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stories_first ON stories(first_published_at);
+CREATE INDEX IF NOT EXISTS idx_articles_story ON articles(story_id);
+
+-- テーマ・事案（level: theme / case）。事案は parent_id でテーマにぶら下がる
+CREATE TABLE IF NOT EXISTS cases (
+  id INTEGER PRIMARY KEY,
+  level TEXT NOT NULL DEFAULT 'case',    -- theme / case
+  theme_key TEXT UNIQUE,                 -- themes.yaml の id（テーマのみ）
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'event',    -- event（出来事を追う）/ reading（読むだけ）
+  parent_id INTEGER REFERENCES cases(id),
+  definition TEXT NOT NULL,              -- JSON: keywords / sources など
+  fingerprint TEXT,                      -- 定義が変わったら振り分けをやり直すための指紋
+  state TEXT NOT NULL DEFAULT 'active',  -- active / dormant / closed
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_story_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS case_stories (
+  case_id INTEGER NOT NULL REFERENCES cases(id),
+  story_id INTEGER NOT NULL REFERENCES stories(id),
+  score REAL NOT NULL,
+  reason TEXT,                           -- 当たったキーワード
+  state TEXT NOT NULL,                   -- auto / pending / accepted / rejected
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  PRIMARY KEY (case_id, story_id)
+);
+CREATE INDEX IF NOT EXISTS idx_case_stories_state ON case_stories(state);
 """
 
 

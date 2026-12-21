@@ -1,0 +1,272 @@
+"""テーマ・事案の定義と、記事群の振り分け（キーワード）.
+
+構想書 3.1・7章。Step 2 はキーワードだけで振り分ける（固有名詞・埋め込みは Step 3）。
+
+スコアの付け方（記事群ごと・テーマごと）:
+  - 見出しにキーワードが出たら 1語あたり TITLE_WEIGHT 点
+  - 本文に出たら 1回あたり 1 点（1語あたり BODY_CAP 点まで）
+  - exclude のキーワードが見出しにあれば対象外、本文にあれば減点
+  合計が auto 以上なら自動で付け、review 以上なら確認待ちにする。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import unicodedata
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+from .stories import story_text
+from .util import now_iso
+
+TITLE_WEIGHT = 3.0
+BODY_CAP = 3.0
+EXCLUDE_PENALTY = 3.0
+DEFAULT_AUTO = 5.0
+DEFAULT_REVIEW = 2.0
+KINDS = {"event", "reading"}
+
+
+@dataclass
+class ThemeDef:
+    key: str
+    name: str
+    kind: str = "event"
+    keywords: list[str] = field(default_factory=list)
+    exclude: list[str] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list)   # 指定した情報源の記事群だけを対象にする
+    auto: float = DEFAULT_AUTO
+    review: float = DEFAULT_REVIEW
+    enabled: bool = True
+
+    def definition(self) -> dict:
+        return {"keywords": self.keywords, "exclude": self.exclude, "sources": self.sources,
+                "auto": self.auto, "review": self.review}
+
+
+def load_themes(path: Path) -> list[ThemeDef]:
+    with open(path, encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    out, seen = [], set()
+    for i, t in enumerate(raw.get("themes") or []):
+        key = str(t.get("id") or "").strip()
+        if not key:
+            raise ValueError(f"themes[{i}] に id がありません")
+        if key in seen:
+            raise ValueError(f"テーマ id が重複しています: {key}")
+        seen.add(key)
+        kind = t.get("kind", "event")
+        if kind not in KINDS:
+            raise ValueError(f"{key}: kind は event / reading のどちらかです")
+        kw = t.get("keywords") or {}
+        if isinstance(kw, list):
+            kw = {"any": kw}
+        words = [str(w) for w in (kw.get("any") or [])]
+        if not words:
+            raise ValueError(f"{key}: keywords.any が空です")
+        th = t.get("threshold") or {}
+        out.append(ThemeDef(
+            key=key, name=t.get("name") or key, kind=kind, keywords=words,
+            exclude=[str(w) for w in (kw.get("exclude") or [])], sources=list(t.get("sources") or []),
+            auto=float(th.get("auto", DEFAULT_AUTO)), review=float(th.get("review", DEFAULT_REVIEW)),
+            enabled=bool(t.get("enabled", True))))
+    return out
+
+
+def _fingerprint(defn: dict) -> str:
+    return hashlib.sha256(json.dumps(defn, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def sync_themes(conn: sqlite3.Connection, defs: list[ThemeDef]) -> list[int]:
+    """テーマ台帳を DB に反映する。定義が変わったテーマの id を返す（振り分けのやり直し用）."""
+    now = now_iso()
+    changed = []
+    keys = set()
+    for d in defs:
+        keys.add(d.key)
+        defn = d.definition()
+        fp = _fingerprint(defn)
+        r = conn.execute("SELECT id, fingerprint FROM cases WHERE theme_key=?", (d.key,)).fetchone()
+        if r is None:
+            cur = conn.execute(
+                """INSERT INTO cases (level, theme_key, name, kind, definition, fingerprint, enabled, created_at,
+                     updated_at) VALUES ('theme',?,?,?,?,?,?,?,?)""",
+                (d.key, d.name, d.kind, json.dumps(defn, ensure_ascii=False), fp, int(d.enabled), now, now))
+            changed.append(cur.lastrowid)
+        else:
+            conn.execute("""UPDATE cases SET name=?, kind=?, definition=?, fingerprint=?, enabled=?, updated_at=?
+                            WHERE id=?""",
+                         (d.name, d.kind, json.dumps(defn, ensure_ascii=False), fp, int(d.enabled), now, r["id"]))
+            if r["fingerprint"] != fp:
+                changed.append(r["id"])
+    for r in conn.execute("SELECT id, theme_key FROM cases WHERE level='theme'").fetchall():
+        if r["theme_key"] not in keys:
+            conn.execute("UPDATE cases SET enabled=0 WHERE id=?", (r["id"],))
+    conn.commit()
+    return changed
+
+
+# ---- キーワードの照合 ----
+
+def _norm(s: str) -> str:
+    return unicodedata.normalize("NFKC", s or "").lower()
+
+
+def _pattern(word: str) -> re.Pattern:
+    """英数字だけの語は単語境界で照合する（EU が EURO に当たらないように）。日本語は部分一致."""
+    w = _norm(word)
+    if re.fullmatch(r"[a-z0-9][a-z0-9 .\-']*", w):
+        return re.compile(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])")
+    return re.compile(re.escape(w))
+
+
+@dataclass
+class Score:
+    score: float
+    hits: list[str]
+
+
+def score_text(defn: dict, title: str, body: str) -> Score:
+    t, b = _norm(title), _norm(body)
+    total = 0.0
+    hits = []
+    for w in defn.get("keywords") or []:
+        p = _pattern(w)
+        s = 0.0
+        if p.search(t):
+            s += TITLE_WEIGHT
+        n = len(p.findall(b))
+        s += min(float(n), BODY_CAP)
+        if s:
+            hits.append(w)
+            total += s
+    for w in defn.get("exclude") or []:
+        p = _pattern(w)
+        if p.search(t):
+            return Score(0.0, [])
+        if p.search(b):
+            total -= EXCLUDE_PENALTY
+    return Score(max(total, 0.0), hits)
+
+
+# ---- 振り分け ----
+
+@dataclass
+class AssignStats:
+    auto: int = 0
+    pending: int = 0
+
+
+def _active_cases(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    return conn.execute("""SELECT * FROM cases WHERE enabled=1 AND state != 'closed'
+                           ORDER BY level DESC, id""").fetchall()   # theme が先、case が後
+
+
+def assign_cases(conn: sqlite3.Connection, story_ids: list[int] | None = None,
+                 case_ids: list[int] | None = None, days: int | None = None) -> AssignStats:
+    """記事群をテーマ・事案に振り分ける.
+
+    story_ids を省略すると「まだどのテーマ・事案とも照合していない記事群」を対象にする。
+    case_ids を指定すると、そのテーマ・事案についてだけ照合し直す（定義を変えたとき）。人が決めた
+    承認・却下はやり直しても変えない。
+    """
+    st = AssignStats()
+    cases = [c for c in _active_cases(conn) if not case_ids or c["id"] in case_ids]
+    if not cases:
+        return st
+    if story_ids is None:
+        if case_ids:
+            since = (datetime.now(timezone.utc) - timedelta(days=days or 30)).isoformat()
+            story_ids = [r["id"] for r in conn.execute("SELECT id FROM stories WHERE last_published_at >= ?", (since,))]
+        else:
+            story_ids = [r["id"] for r in conn.execute(
+                "SELECT id FROM stories WHERE matched_at IS NULL OR matched_at < updated_at")]
+    now = now_iso()
+    for sid in story_ids:
+        title, body = story_text(conn, sid)
+        srcs = {r["source_id"] for r in conn.execute("SELECT DISTINCT source_id FROM articles WHERE story_id=?", (sid,))}
+        st_row = conn.execute("SELECT last_published_at FROM stories WHERE id=?", (sid,)).fetchone()
+        for c in cases:
+            defn = json.loads(c["definition"])
+            if defn.get("sources") and not (srcs & set(defn["sources"])):
+                continue
+            if c["parent_id"]:
+                # 事案は、親テーマに付いている（自動・承認）記事群だけを対象にする
+                p = conn.execute("""SELECT 1 FROM case_stories WHERE case_id=? AND story_id=?
+                                    AND state IN ('auto','accepted')""", (c["parent_id"], sid)).fetchone()
+                if not p:
+                    continue
+            sc = score_text(defn, title, body)
+            prev = conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?",
+                                (c["id"], sid)).fetchone()
+            if prev and prev["state"] in ("accepted", "rejected"):
+                continue
+            auto, review = float(defn.get("auto", DEFAULT_AUTO)), float(defn.get("review", DEFAULT_REVIEW))
+            state = "auto" if sc.score >= auto else "pending" if sc.score >= review else None
+            if state is None:
+                if prev:
+                    conn.execute("DELETE FROM case_stories WHERE case_id=? AND story_id=?", (c["id"], sid))
+                continue
+            conn.execute(
+                """INSERT INTO case_stories (case_id, story_id, score, reason, state, created_at) VALUES (?,?,?,?,?,?)
+                   ON CONFLICT(case_id, story_id) DO UPDATE SET score=excluded.score, reason=excluded.reason,
+                     state=excluded.state""",
+                (c["id"], sid, sc.score, ", ".join(sc.hits), state, now))
+            if not prev or prev["state"] != state:
+                if state == "auto":
+                    st.auto += 1
+                else:
+                    st.pending += 1
+            if state == "auto":
+                conn.execute("UPDATE cases SET last_story_at=MAX(COALESCE(last_story_at,''), ?) WHERE id=?",
+                             (st_row["last_published_at"], c["id"]))
+        conn.execute("UPDATE stories SET matched_at=? WHERE id=?", (now, sid))
+    conn.commit()
+    return st
+
+
+def decide(conn: sqlite3.Connection, case_id: int, story_id: int, accept: bool) -> None:
+    """確認待ちを承認・却下する（自動で付いたものを外すのにも使う）."""
+    now = now_iso()
+    cur = conn.execute("""UPDATE case_stories SET state=?, decided_at=? WHERE case_id=? AND story_id=?""",
+                       ("accepted" if accept else "rejected", now, case_id, story_id))
+    if cur.rowcount == 0:
+        conn.execute("""INSERT INTO case_stories (case_id, story_id, score, reason, state, created_at, decided_at)
+                        VALUES (?,?,0,'手動',?,?,?)""", (case_id, story_id, "accepted" if accept else "rejected", now, now))
+    if accept:
+        st = conn.execute("SELECT last_published_at FROM stories WHERE id=?", (story_id,)).fetchone()
+        if st:
+            conn.execute("UPDATE cases SET last_story_at=MAX(COALESCE(last_story_at,''), ?) WHERE id=?",
+                         (st["last_published_at"], case_id))
+    conn.commit()
+
+
+def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclude: list[str] | None = None,
+                parent_id: int | None = None, auto: float = DEFAULT_AUTO, review: float = DEFAULT_REVIEW) -> int:
+    """事案を作る（キーワードで振り分け）。parent_id はテーマの id."""
+    if not keywords:
+        raise ValueError("キーワードを1つ以上指定してください")
+    if parent_id is not None:
+        p = conn.execute("SELECT level FROM cases WHERE id=?", (parent_id,)).fetchone()
+        if not p:
+            raise ValueError(f"テーマ {parent_id} がありません")
+    defn = {"keywords": keywords, "exclude": exclude or [], "sources": [], "auto": auto, "review": review}
+    now = now_iso()
+    cur = conn.execute(
+        """INSERT INTO cases (level, name, kind, parent_id, definition, fingerprint, created_at, updated_at)
+           VALUES ('case',?,'event',?,?,?,?,?)""",
+        (name, parent_id, json.dumps(defn, ensure_ascii=False), _fingerprint(defn), now, now))
+    conn.commit()
+    return cur.lastrowid
+
+
+def resolve_case(conn: sqlite3.Connection, ref: str) -> sqlite3.Row | None:
+    """数字なら id、それ以外はテーマの id（themes.yaml）で探す."""
+    if ref.isdigit():
+        return conn.execute("SELECT * FROM cases WHERE id=?", (int(ref),)).fetchone()
+    return conn.execute("SELECT * FROM cases WHERE theme_key=?", (ref,)).fetchone()

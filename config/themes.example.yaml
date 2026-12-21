@@ -1,0 +1,64 @@
+# テーマ台帳（サーバでは /etc/newsinfo/themes.yaml）。構想書 3.1・付録 A を参照。
+#
+# 項目:
+#   id         テーマの識別子（英数字）。newsinfo view <id> などで使う
+#   name       表示名
+#   kind       event（出来事を追う）/ reading（新着を読むだけ）
+#   keywords.any      このどれかが出たら候補（日英を併記）
+#   keywords.exclude  見出しにあれば対象外、本文にあれば減点
+#   sources    指定した情報源の記事だけを対象にする（省略時はすべて）
+#   threshold  auto（自動で付ける点数、既定 5）/ review（確認待ちにする点数、既定 2）
+#
+# 点数: 見出しに出たキーワード 1語 3点、本文に出た回数 1回 1点（1語 3点まで）。
+# 英数字だけの語（EU、Iran など）は単語として一致したときだけ数える（EUR などには当たらない）。
+# 定義を変えると、次の collect（または newsinfo assign）で直近30日の記事群を振り分け直す。
+# 人が承認・却下したものはそのまま残る。
+
+themes:
+  - id: ukraine
+    name: ウクライナ戦争
+    keywords:
+      any: [ウクライナ, ゼレンスキー, キーウ, クリミア, ドンバス, 停戦協議,
+            Ukraine, Ukrainian, Zelensky, Kyiv, Crimea, Donbas]
+
+  - id: iran-israel
+    name: イラン、イスラエル
+    keywords:
+      any: [イラン, イスラエル, ガザ, ハマス, ヒズボラ, フーシ, ネタニヤフ, ハメネイ,
+            Iran, Iranian, Israel, Israeli, Gaza, Hamas, Hezbollah, Houthi, Netanyahu, Khamenei]
+
+  - id: eu
+    name: EU
+    keywords:
+      any: [EU, 欧州連合, 欧州委員会, 欧州議会, 欧州理事会, フォンデアライエン,
+            European Union, European Commission, European Parliament, Brussels, von der Leyen]
+
+  - id: language-education
+    name: 国語教育、言語能力
+    keywords:
+      any: [国語教育, 国語, 読解力, 言語能力, 学習指導要領, PISA, 作文, 語彙,
+            literacy, reading comprehension]
+    threshold: {auto: 6, review: 3}   # 「国語」は他の文脈でも出るので少し厳しめ
+
+  - id: security
+    name: 情報セキュリティ
+    # 技術的な脆弱性・攻撃情報は secinfo に任せ、政策・規制・大きな事件・企業の被害に絞る
+    keywords:
+      any: [サイバー攻撃, 情報漏えい, 情報流出, 不正アクセス, ランサムウェア, ランサムウエア, 能動的サイバー防御,
+            サイバーセキュリティ, 個人情報, 不正送金,
+            cyberattack, cyber attack, data breach, ransomware, hackers, cybersecurity]
+      exclude: [CVE]
+
+  - id: immigration
+    name: 移民問題
+    keywords:
+      any: [移民, 難民, 外国人労働者, 入管, 出入国在留管理, 育成就労, 技能実習, 特定技能, 不法滞在, 外国人政策,
+            immigration, immigrants, migrants, migration, asylum, refugees, deportation]
+
+  - id: powerpoint
+    name: PowerPoint
+    kind: reading
+    sources: [note-tag-powerpoint]
+    keywords:
+      any: [PowerPoint, パワポ, パワーポイント, スライド, プレゼン, 資料作成]
+    threshold: {auto: 3, review: 1}   # タグで集めた記事なのでゆるめ
