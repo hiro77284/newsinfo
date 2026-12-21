@@ -3,14 +3,20 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+# 時差の書かれていない日時をどの時間帯とみなすか（官公庁の RDF などは日本時間で時差なしのことがある）
+NAIVE_TZ = ZoneInfo("Asia/Tokyo")
+
+
 def parse_date(s: str | None) -> str | None:
-    """RFC 822 / ISO 8601 / 日付のみ を UTC の ISO 文字列にする。解釈できなければ None."""
+    """RFC 822 / ISO 8601 / 日付のみ を UTC の ISO 文字列にする。解釈できなければ None。
+    時差のない日時は NAIVE_TZ（日本時間）とみなす。"""
     if not s:
         return None
     s = s.strip()
@@ -23,7 +29,7 @@ def parse_date(s: str | None) -> str | None:
         except (TypeError, ValueError, IndexError):
             return None
     if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
+        d = d.replace(tzinfo=NAIVE_TZ)
     return d.astimezone(timezone.utc).replace(microsecond=0).isoformat()
 
 

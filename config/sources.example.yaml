@@ -11,7 +11,9 @@
 #   url_prefixes ドメインを共有する場合にパスで区別する（note の著者など）
 #   fetch.interval  フィードの取得間隔（30m / 1h / 1d）
 #   fetch.body      自動で本文を取りに行くか（false なら見出し・URL・冒頭のみ）
-#   feeds        type: rss（RSS/Atom/RDF を自動判別）または sitemap（ニュースサイトマップ）
+#   feeds        type: rss（RSS/Atom/RDF を自動判別）/ sitemap（ニュースサイトマップ）/ links（一覧ページ）
+#                links は RSS がないサイト用。一覧ページの HTML から link_pattern（正規表現）に合うリンクを記事とみなす。
+#                date_pattern に名前付きグループ (?P<date>YYYYMMDD) を書くと、URL から公開日を取る
 #   exclude_urls 本文を取りに行かない URL の正規表現（動画ページなど）。見出し・URL だけ残す
 #
 # 「要確認」のフィードは 2026-12 時点で提供状況を確かめられていないもの。
@@ -26,11 +28,13 @@ sources:
     reliability: high
     domains: [nhk.or.jp, news.web.nhk]
     fetch: {interval: 1h, body: true}
-    feeds:   # 要確認: ニュースサイトが news.web.nhk に移っており、旧 RSS が使えるか不明
-      - {url: "https://www3.nhk.or.jp/rss/news/cat4.xml", label: 政治}
-      - {url: "https://www3.nhk.or.jp/rss/news/cat5.xml", label: 経済}
-      - {url: "https://www3.nhk.or.jp/rss/news/cat6.xml", label: 国際}
-      - {url: "https://www3.nhk.or.jp/rss/news/cat1.xml", label: 社会}
+    # 2026-12-21: 旧 RSS（www3.nhk.or.jp/rss/news/catN.xml）は 2026-08-08 で更新が止まっていたため、
+    # NHK ONE の RSS に切り替え（カテゴリ番号は旧と同じ）
+    feeds:
+      - {url: "https://news.web.nhk/n-data/conf/na/rss/cat4.xml", label: 政治}
+      - {url: "https://news.web.nhk/n-data/conf/na/rss/cat5.xml", label: 経済}
+      - {url: "https://news.web.nhk/n-data/conf/na/rss/cat6.xml", label: 国際}
+      - {url: "https://news.web.nhk/n-data/conf/na/rss/cat1.xml", label: 社会}
 
   - id: bbc
     name: BBC News
@@ -82,8 +86,14 @@ sources:
     reliability: high
     domains: [meti.go.jp]
     fetch: {interval: 3h, body: true}
-    feeds:   # 要確認: ニュースリリースのフィード URL
-      - {url: "https://www.meti.go.jp/ml_index_release_atom.xml", label: ニュースリリース}
+    feeds:
+      # 2026-12-21: Atom は 2026-06-19 で更新が止まっていたため無効。代わりにニュースリリース一覧のページを読む（要確認）
+      - {url: "https://www.meti.go.jp/ml_index_release_atom.xml", label: ニュースリリース(Atom), enabled: false}
+      - url: "https://www.meti.go.jp/press/index.html"
+        type: links
+        label: ニュースリリース
+        link_pattern: '/press/\d{4}/\d{2}/\d{11}/\d{11}\.html$'
+        date_pattern: '/(?P<date>\d{8})\d{3}/'
 
   - id: nikkei-xtech
     name: 日経クロステック
