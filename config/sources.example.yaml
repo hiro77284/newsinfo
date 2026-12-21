@@ -56,9 +56,10 @@ sources:
     paywall: full          # 購読記事。本文はブラウザから送る（構想書 4.5）
     domains: [reuters.com, jp.reuters.com]
     fetch: {interval: 1h, body: false}
-    notes: 公式 RSS は 2020 年に廃止。ボット対策が強いので本文の自動取得はしない
-    feeds:   # 要確認: ニュースサイトマップの URL
-      - {url: "https://www.reuters.com/arc/outboundfeeds/news-sitemap-index/?outputType=xml", type: sitemap, label: News sitemap}
+    notes: 公式 RSS は 2020 年に廃止。サイトマップも自動取得は 401 で拒否される（2026-12-21 確認）。当面は購読者としてブラウザから送る記事だけを扱い、見出しは Step 4 の検索フィードで拾う
+    feeds:
+      # 2026-12-21: 401 で拒否されたため無効（ボット対策）。将来使えるようになったら enabled を外す
+      - {url: "https://www.reuters.com/arc/outboundfeeds/news-sitemap-index/?outputType=xml", type: sitemap, label: News sitemap, enabled: false}
 
   - id: kantei
     name: 首相官邸
