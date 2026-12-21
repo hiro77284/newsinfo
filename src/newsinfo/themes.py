@@ -6,6 +6,7 @@
   - 見出しにキーワードが出たら 1語あたり TITLE_WEIGHT 点
   - 本文に出たら 1回あたり 1 点（1語あたり BODY_CAP 点まで）
   - exclude のキーワードが見出しにあれば対象外、本文にあれば減点
+  - entities（注目対象台帳の id）が記事群に出てくれば 1つあたり ENTITY_WEIGHT 点（ENTITY_CAP 点まで。Step 3）
   合計が auto 以上なら自動で付け、review 以上なら確認待ちにする。
 """
 from __future__ import annotations
@@ -27,6 +28,8 @@ from .util import now_iso
 TITLE_WEIGHT = 3.0
 BODY_CAP = 3.0
 EXCLUDE_PENALTY = 3.0
+ENTITY_WEIGHT = 2.0
+ENTITY_CAP = 4.0
 DEFAULT_AUTO = 5.0
 DEFAULT_REVIEW = 2.0
 KINDS = {"event", "reading"}
@@ -40,13 +43,14 @@ class ThemeDef:
     keywords: list[str] = field(default_factory=list)
     exclude: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)   # 指定した情報源の記事群だけを対象にする
+    entities: list[str] = field(default_factory=list)  # 注目対象台帳の id
     auto: float = DEFAULT_AUTO
     review: float = DEFAULT_REVIEW
     enabled: bool = True
 
     def definition(self) -> dict:
         return {"keywords": self.keywords, "exclude": self.exclude, "sources": self.sources,
-                "auto": self.auto, "review": self.review}
+                "entities": self.entities, "auto": self.auto, "review": self.review}
 
 
 def load_themes(path: Path) -> list[ThemeDef]:
@@ -73,6 +77,7 @@ def load_themes(path: Path) -> list[ThemeDef]:
         out.append(ThemeDef(
             key=key, name=t.get("name") or key, kind=kind, keywords=words,
             exclude=[str(w) for w in (kw.get("exclude") or [])], sources=list(t.get("sources") or []),
+            entities=[str(e) for e in (t.get("entities") or [])],
             auto=float(th.get("auto", DEFAULT_AUTO)), review=float(th.get("review", DEFAULT_REVIEW)),
             enabled=bool(t.get("enabled", True))))
     return out
@@ -131,10 +136,14 @@ class Score:
     hits: list[str]
 
 
-def score_text(defn: dict, title: str, body: str) -> Score:
+def score_text(defn: dict, title: str, body: str, entities: set[str] | None = None) -> Score:
     t, b = _norm(title), _norm(body)
     total = 0.0
     hits = []
+    ent_hits = [e for e in defn.get("entities") or [] if entities and e in entities]
+    if ent_hits:
+        total += min(ENTITY_WEIGHT * len(ent_hits), ENTITY_CAP)
+        hits += ent_hits
     for w in defn.get("keywords") or []:
         p = _pattern(w)
         s = 0.0
@@ -188,9 +197,12 @@ def assign_cases(conn: sqlite3.Connection, story_ids: list[int] | None = None,
                 "SELECT id FROM stories WHERE matched_at IS NULL OR matched_at < updated_at")]
     now = now_iso()
     for sid in story_ids:
+        st_row = conn.execute("SELECT last_published_at FROM stories WHERE id=?", (sid,)).fetchone()
+        if st_row is None:   # 埋め込みでほかの記事群にまとめられて消えた
+            continue
         title, body = story_text(conn, sid)
         srcs = {r["source_id"] for r in conn.execute("SELECT DISTINCT source_id FROM articles WHERE story_id=?", (sid,))}
-        st_row = conn.execute("SELECT last_published_at FROM stories WHERE id=?", (sid,)).fetchone()
+        ents = {r["entity_id"] for r in conn.execute("SELECT entity_id FROM story_entities WHERE story_id=?", (sid,))}
         for c in cases:
             defn = json.loads(c["definition"])
             if defn.get("sources") and not (srcs & set(defn["sources"])):
@@ -201,7 +213,7 @@ def assign_cases(conn: sqlite3.Connection, story_ids: list[int] | None = None,
                                     AND state IN ('auto','accepted')""", (c["parent_id"], sid)).fetchone()
                 if not p:
                     continue
-            sc = score_text(defn, title, body)
+            sc = score_text(defn, title, body, ents)
             prev = conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?",
                                 (c["id"], sid)).fetchone()
             if prev and prev["state"] in ("accepted", "rejected"):

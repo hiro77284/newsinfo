@@ -51,6 +51,7 @@ def view_case(conn, ref: str, days: int, pending: bool, local) -> int:
     if not rows:
         print("（該当する記事群はありません）")
     day = None
+    from .llm import latest_extract
     for r in rows:
         d = local(r["first_published_at"])[:5]
         if d != day:
@@ -59,6 +60,9 @@ def view_case(conn, ref: str, days: int, pending: bool, local) -> int:
         more = f"　他 {r['n_articles'] - 1} 本" if r["n_articles"] > 1 else ""
         flag = "【確認待ち】" if r["state"] == "pending" else ""
         print(f"  [{r['id']}] {flag}{r['title'] or '(見出しなし)'}　（{r['src'] or '-'}{more}）")
+        ex = latest_extract(conn, r["id"])
+        if ex and ex.get("summary_ja") and c["kind"] != "reading":
+            print(f"        {ex['summary_ja']}")
         print(f"        {r['url']}")
     return 0
 
@@ -75,12 +79,29 @@ def show_story(conn, story_id: int, local) -> int:
                              JOIN cases c ON c.id=cs.case_id WHERE cs.story_id=? AND cs.state != 'rejected'""",
                           (st["id"],)):
         print(f"  テーマ・事案: [{r['id']}] {r['name']}（{STATE_JA[r['state']]}、{r['score']:.0f}点: {r['reason']}）")
+    from .llm import latest_extract
+    ents = [r["name"] for r in conn.execute("""SELECT w.name FROM story_entities se JOIN watch_entities w
+                                               ON w.id=se.entity_id WHERE se.story_id=?""", (st["id"],))]
+    if ents:
+        print(f"注目対象: {'、'.join(ents)}")
+    ex = latest_extract(conn, st["id"])
+    if ex:
+        if ex.get("summary_ja"):
+            print(f"要旨: {ex['summary_ja']}")
+        for e in ex.get("events") or []:
+            print(f"  出来事: {e.get('date') or '日付不明'} {e.get('text')}")
+        for x in ex.get("numbers") or []:
+            print(f"  数値: {x.get('item')} = {x.get('value')}")
+        for u in ex.get("uncertain") or []:
+            print(f"  未確定: {u}")
     print("記事:")
     for a in conn.execute("""SELECT a.*, s.name AS src FROM articles a LEFT JOIN sources s ON s.id=a.source_id
                              WHERE a.story_id=? ORDER BY COALESCE(a.published_at, a.first_seen_at)""", (st["id"],)):
         mark = "★" if a["id"] == st["lead_article_id"] else "・"
+        how = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み",
+               "split": "分割"}.get(a["story_match"] or "", "")
         print(f"  {mark}{a['id']:>6} {local(a['published_at'] or a['first_seen_at'])} "
-              f"{(a['src'] or a['source_id'] or '-')[:16]:<16} {a['title'] or ''}")
+              f"{(a['src'] or a['source_id'] or '-')[:16]:<16} {a['title'] or ''}{f'  ［{how}］' if how else ''}")
         print(f"           {a['url']}")
     return 0
 

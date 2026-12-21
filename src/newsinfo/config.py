@@ -13,6 +13,7 @@ class Config:
     data_dir: Path
     sources_file: Path
     themes_file: Path | None = None
+    watchlist_file: Path | None = None
     user_agent: str = "newsinfo/0.1 (personal news clipping tool)"
     timezone: str = "Asia/Tokyo"
     # 同じドメインへの連続アクセスの間隔（秒）
@@ -26,6 +27,8 @@ class Config:
     # フィードの記事のうち、これより古いものは取り込まない（日数）
     max_age_days: int = 7
     http: dict = field(default_factory=dict)
+    llm: dict = field(default_factory=dict)
+    notify: dict = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -52,7 +55,8 @@ def load_config(path: str | os.PathLike | None) -> Config:
     data_dir = Path(raw.get("data_dir") or os.environ.get("NEWSINFO_DATA_DIR") or "./data")
     sources_file = Path(raw.get("sources_file") or os.environ.get("NEWSINFO_SOURCES") or base / "sources.yaml")
     themes_file = Path(raw.get("themes_file") or os.environ.get("NEWSINFO_THEMES") or base / "themes.yaml")
-    d = Config(data_dir=data_dir, sources_file=sources_file, themes_file=themes_file)
+    watchlist_file = Path(raw.get("watchlist_file") or os.environ.get("NEWSINFO_WATCHLIST") or base / "watchlist.yaml")
+    d = Config(data_dir=data_dir, sources_file=sources_file, themes_file=themes_file, watchlist_file=watchlist_file)
     for k in ("user_agent", "timezone"):
         if raw.get(k):
             setattr(d, k, raw[k])
@@ -61,4 +65,6 @@ def load_config(path: str | os.PathLike | None) -> Config:
         if raw.get(k) is not None:
             setattr(d, k, typ(raw[k]))
     d.http = raw.get("http") or {}
+    d.llm = raw.get("llm") or {}
+    d.notify = raw.get("notify") or {}
     return d

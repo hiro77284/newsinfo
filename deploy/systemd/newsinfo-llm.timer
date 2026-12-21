@@ -1,0 +1,11 @@
+[Unit]
+Description=newsinfo llm (hourly)
+
+[Timer]
+# collect（毎時 50 分）の後、secinfo の LLM 処理と重ならない毎時 20 分に動かす
+OnCalendar=*-*-* *:20:00
+RandomizedDelaySec=120
+Persistent=true
+
+[Install]
+WantedBy=timers.target

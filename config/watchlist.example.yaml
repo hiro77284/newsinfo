@@ -1,0 +1,94 @@
+# 注目対象台帳（サーバでは /etc/newsinfo/watchlist.yaml）。構想書 7.5 を参照。
+#
+# 企業・人物・国・組織の日英の別名を1件にまとめる。記事群の見出しと、LLM が抽出した
+# 人名・組織名・地名をこの別名と照らし、注目対象の id に寄せる（名寄せ）。
+#   - 英数字だけの別名は単語として一致したときだけ数える（EU は EUR に当たらない）
+#   - 日本語の別名は部分一致（2文字以上）
+# 使い道:
+#   - テーマの entities に書くと、その注目対象が出てくる記事群に点数が加わる（themes.yaml）
+#   - 日英をまたいだ記事群の統合は、同じ注目対象が両方に出てくるときだけ行う
+#   - newsinfo watchlist unknown で、台帳にないがよく出てくる名前を一覧できる
+#
+# 項目:
+#   id     <種類>:<名前>（country / org / company / person / party / place / other）
+#   name   表示名（省略時は names の先頭）
+#   names  別名（日英を併記）
+# 変更は次の collect（または newsinfo watchlist sync）で反映される。
+
+entities:
+  # ---- 国 ----
+  - id: country:ua
+    name: ウクライナ
+    names: [ウクライナ, Ukraine, Ukrainian, Kyiv, キーウ]
+  - id: country:ru
+    name: ロシア
+    names: [ロシア, Russia, Russian, Kremlin, クレムリン, Moscow, モスクワ]
+  - id: country:il
+    name: イスラエル
+    names: [イスラエル, Israel, Israeli]
+  - id: country:ir
+    name: イラン
+    names: [イラン, Iran, Iranian, Tehran, テヘラン]
+  - id: country:us
+    name: 米国
+    names: [米国, アメリカ, 米政府, United States, US government, Washington, White House, ホワイトハウス]
+  - id: country:cn
+    name: 中国
+    names: [中国, China, Chinese, Beijing, 北京]
+  - id: place:gaza
+    name: ガザ
+    names: [ガザ, Gaza]
+
+  # ---- 国際機関・組織 ----
+  - id: org:eu
+    name: EU
+    names: [EU, 欧州連合, 欧州委員会, 欧州議会, 欧州理事会, European Union, European Commission, European Parliament]
+  - id: org:nato
+    name: NATO
+    names: [NATO, 北大西洋条約機構]
+  - id: org:un
+    name: 国連
+    names: [国連, 国際連合, United Nations, UN Security Council, 安保理]
+  - id: org:hamas
+    name: ハマス
+    names: [ハマス, Hamas]
+  - id: org:hezbollah
+    name: ヒズボラ
+    names: [ヒズボラ, Hezbollah]
+  - id: org:houthi
+    name: フーシ派
+    names: [フーシ, Houthi, Houthis]
+
+  # ---- 日本の機関 ----
+  - id: org:kantei
+    name: 首相官邸
+    names: [首相官邸, 内閣官房, Prime Minister's Office of Japan]
+  - id: org:mext
+    name: 文部科学省
+    names: [文部科学省, 文科省, MEXT]
+  - id: org:isa
+    name: 出入国在留管理庁
+    names: [出入国在留管理庁, 入管庁, Immigration Services Agency]
+  - id: org:meti
+    name: 経済産業省
+    names: [経済産業省, 経産省, METI]
+  - id: org:nisc
+    name: 国家サイバー統括室
+    names: [国家サイバー統括室, 内閣サイバーセキュリティセンター, NISC]
+
+  # ---- 人物 ----
+  - id: person:zelensky
+    name: ゼレンスキー大統領
+    names: [ゼレンスキー, Zelensky, Zelenskyy]
+  - id: person:putin
+    name: プーチン大統領
+    names: [プーチン, Putin]
+  - id: person:netanyahu
+    name: ネタニヤフ首相
+    names: [ネタニヤフ, Netanyahu]
+  - id: person:khamenei
+    name: ハメネイ師
+    names: [ハメネイ, Khamenei]
+  - id: person:von-der-leyen
+    name: フォンデアライエン欧州委員長
+    names: [フォンデアライエン, von der Leyen]

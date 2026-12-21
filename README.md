@@ -54,6 +54,26 @@
 
 フィードの日時が未来（1時間より先）になっている記事は、日時を信用せず見つけた時刻で扱う（首相官邸の RDF で起きていたため）。
 
+## Step 3: LLM 抽出・注目対象・記事群の統合・日次まとめ
+
+secinfo と同じ Ollama（別マシン）を使う。`OLLAMA_URL`（または `config.yaml` の `llm.url`）がなければ LLM の処理は行わず、収集・振り分けはこれまでどおり動く。
+
+- **抽出**（qwen3:8b）: テーマ・事案に付いた記事群の代表記事から、日本語の要旨・人名・組織名・地名・出来事（日付つき）・数値・未確定の点を JSON で取り出す。英語の記事も要旨は日本語。
+- **注目対象台帳**（`watchlist.yaml`、例は `config/watchlist.example.yaml`）: 国・組織・人物の日英の別名を1件にまとめ、見出しと抽出した固有名詞を id（`country:ua`、`org:eu` など）に寄せる。テーマに `entities:` を書くと、その注目対象が出てくる記事群に 1つ 2点（4点まで）加わる。
+- **埋め込み**（bge-m3）: 全記事群に作り、日英をまたいで同じ出来事の記事群をまとめる（類似度 0.88 以上かつ注目対象が重なり、2日以内）。誤ってまとめたら `newsinfo group 記事番号 --split` で外す（外した記事はまとめ直さない）。
+- **日次まとめ**: テーマ・事案ごとの新しい記事群（情報源の多い順に3件、要旨つき）、確認待ちの件数、取得に失敗しているフィード。Slack とメール（`newsinfo.env` の `NEWSINFO_*`）。
+
+| 操作 | コマンド |
+|---|---|
+| Ollama とモデルの確認 | `newsinfo llm --check` |
+| LLM 処理を手で回す | `newsinfo llm [--limit 20]` |
+| 注目対象台帳の反映・一覧 | `newsinfo watchlist sync` / `newsinfo watchlist list` |
+| 台帳にないがよく出る名前 | `newsinfo watchlist unknown` |
+| 日次まとめを見る・送る | `newsinfo digest [--hours 24]` / `newsinfo digest --send` |
+| 通知の設定確認 | `newsinfo test-notify [--no-mail]` |
+
+タイマーは `newsinfo-llm.timer`（毎時 20 分）と `newsinfo-digest.timer`（毎朝 7:30）。1回の抽出は既定で 100 件まで（`llm.max_items`）で、溢れた分は次の回に回る。
+
 ## サーバへの配置
 
 secinfo と同じサーバに同居する。配置先は secinfo と分ける。
@@ -62,7 +82,7 @@ secinfo と同じサーバに同居する。配置先は secinfo と分ける。
 |---|---|
 | プログラム | `/srv/apps/newsinfo` |
 | 仮想環境 | `/envs/newsinfo` |
-| 設定・台帳 | `/etc/newsinfo`（`config.yaml`、`sources.yaml`、`themes.yaml`、`newsinfo.env`） |
+| 設定・台帳 | `/etc/newsinfo`（`config.yaml`、`sources.yaml`、`themes.yaml`、`watchlist.yaml`、`newsinfo.env`） |
 | DB・取得した原本・画像 | `/var/lib/newsinfo` |
 | 実行ユーザー | `newsinfo` |
 
@@ -91,5 +111,4 @@ pytest
 
 ## この先（構想書 13章）
 
-- Step 3: LLM（Ollama qwen3:8b）による固有名詞・出来事の抽出、注目対象台帳、埋め込み、日次まとめ
 - Step 4: テーマ・事案を起点にした検索フィード、改版追跡、年表・食い違い、Web 画面、購読記事を送る Chrome 拡張

@@ -1,0 +1,69 @@
+"""LLM を使う処理のまとめ役（newsinfo llm、タイマーで1時間おき）.
+
+1. 埋め込み（全記事群、未作成のもの）
+2. 抽出（テーマ・事案に付いた記事群の代表記事）→ 注目対象の名寄せ
+3. 埋め込みと注目対象による記事群のまとめ（日英をまたぐ同じ記事群）
+4. 抽出した記事群を振り分け直す（注目対象の点数が加わる）
+"""
+from __future__ import annotations
+
+import logging
+import sqlite3
+
+from .llm import LlmConfig, LlmStats, OllamaClient, latest_extract, run_embeddings, run_extracts
+from .stories import merge_by_embedding
+from .themes import assign_cases
+from .watchlist import Matcher, tag_story
+
+log = logging.getLogger(__name__)
+
+
+def tag_new_stories(conn: sqlite3.Connection) -> int:
+    """まだ振り分けていない記事群に、見出し（と抽出済みなら固有名詞）から注目対象を付ける."""
+    m = Matcher.from_db(conn)
+    if not m.items:
+        return 0
+    n = 0
+    for s in conn.execute("SELECT id, title FROM stories WHERE matched_at IS NULL OR matched_at < updated_at").fetchall():
+        tag_story(conn, s["id"], latest_extract(conn, s["id"]), s["title"], m)
+        n += 1
+    conn.commit()
+    return n
+
+
+def run_llm(conn: sqlite3.Connection, lc: LlmConfig | None, client: OllamaClient | None = None,
+            limit: int | None = None) -> LlmStats:
+    st = LlmStats()
+    if lc is None:
+        st.skipped_reason = "LLM が未設定です（config.yaml の llm.url か環境変数 OLLAMA_URL）"
+        return st
+    client = client or OllamaClient(lc)
+    try:
+        try:
+            names = client.models()
+        except Exception as e:  # 接続できなければ次回に回す
+            st.skipped_reason = f"Ollama に接続できません: {e}"
+            return st
+        if not client.has(names, lc.model):
+            st.skipped_reason = f"Ollama にモデル {lc.model} がありません（ollama pull {lc.model}）"
+            return st
+        if lc.embed_model and client.has(names, lc.embed_model):
+            run_embeddings(conn, client, lc.max_embeds, st)
+        elif lc.embed_model:
+            log.warning("埋め込みモデル %s がないため、日英をまたぐ記事群のまとめは行いません（ollama pull %s）",
+                        lc.embed_model, lc.embed_model)
+        done = run_extracts(conn, client, lc, limit or lc.max_items, st)
+        m = Matcher.from_db(conn)
+        for sid in done:
+            t = conn.execute("SELECT title FROM stories WHERE id=?", (sid,)).fetchone()
+            tag_story(conn, sid, latest_extract(conn, sid), t["title"] if t else None, m)
+        conn.commit()
+        st.merged = merge_by_embedding(conn)
+        if done:
+            conn.execute(f"UPDATE stories SET matched_at=NULL WHERE id IN ({','.join('?' * len(done))})", done)
+            conn.commit()
+        a = assign_cases(conn)
+        st.assigned_auto, st.assigned_pending = a.auto, a.pending
+    finally:
+        client.close()
+    return st

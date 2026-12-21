@@ -31,6 +31,7 @@ fi
 [ -f /etc/newsinfo/config.yaml ] || install -m 644 "$APP_DIR/config/config.example.yaml" /etc/newsinfo/config.yaml
 [ -f /etc/newsinfo/sources.yaml ] || install -m 644 "$APP_DIR/config/sources.example.yaml" /etc/newsinfo/sources.yaml
 [ -f /etc/newsinfo/themes.yaml ] || install -m 644 "$APP_DIR/config/themes.example.yaml" /etc/newsinfo/themes.yaml
+[ -f /etc/newsinfo/watchlist.yaml ] || install -m 644 "$APP_DIR/config/watchlist.example.yaml" /etc/newsinfo/watchlist.yaml
 [ -f /etc/newsinfo/newsinfo.env ] || install -o newsinfo -g newsinfo -m 600 "$APP_DIR/deploy/newsinfo.env.example" /etc/newsinfo/newsinfo.env
 
 for f in "$APP_DIR"/deploy/systemd/*.service "$APP_DIR"/deploy/systemd/*.timer; do
@@ -46,5 +47,10 @@ echo "     取得できないフィード（×）は /etc/newsinfo/sources.yaml 
 echo "  2) sudo -u newsinfo $VENV/bin/newsinfo -c /etc/newsinfo/config.yaml init"
 echo "  3) sudo -u newsinfo $VENV/bin/newsinfo -c /etc/newsinfo/config.yaml collect"
 echo "  4) sudo systemctl enable --now newsinfo-collect.timer"
-echo "sources.yaml / themes.yaml は既存を上書きしません。リポジトリ側の台帳の変更は手で反映してください。"
+echo "  5) LLM: /etc/newsinfo/newsinfo.env に OLLAMA_URL を書き、Ollama のマシンで ollama pull bge-m3"
+echo "     sudo -u newsinfo $VENV/bin/newsinfo -c /etc/newsinfo/config.yaml llm --check → llm"
+echo "     sudo systemctl enable --now newsinfo-llm.timer"
+echo "  6) 日次まとめ: newsinfo.env に NEWSINFO_SLACK_WEBHOOK（とメール）→ test-notify → digest で中身を確認"
+echo "     sudo systemctl enable --now newsinfo-digest.timer"
+echo "sources.yaml / themes.yaml / watchlist.yaml は既存を上書きしません。リポジトリ側の台帳の変更は手で反映してください。"
 grep -q '^themes_file:' /etc/newsinfo/config.yaml || echo "（注意）/etc/newsinfo/config.yaml に themes_file がありません。既定では config.yaml と同じ場所の themes.yaml を読みます"

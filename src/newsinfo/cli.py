@@ -19,6 +19,12 @@ from .store import latest_version
 from .stories import assign_stories
 from .themes import assign_cases, create_case, decide, load_themes, resolve_case, sync_themes
 from .views import list_cases, review, show_story, view_case
+from . import notify
+from .digest import build_digest
+from .llm import LlmConfig, OllamaClient
+from .pipeline import run_llm, tag_new_stories
+from .stories import split_article
+from .watchlist import load_watchlist, sync_watchlist, unknown_names
 
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
@@ -108,7 +114,24 @@ def main(argv: list[str] | None = None) -> int:
     rv.add_argument("--list", action="store_true", help="一覧だけ出す（対話しない）")
 
     so = sub.add_parser("group", aliases=["story"], help="記事群（同じ内容の記事の束）を表示する")
-    so.add_argument("id", type=int)
+    so.add_argument("id", type=int, help="記事群の番号（split のときは記事の番号）")
+    so.add_argument("--split", action="store_true",
+                    help="この番号の記事を今の記事群から外して、単独の記事群にする（誤ってまとめられたとき）")
+
+    lm = sub.add_parser("llm", help="LLM（Ollama）で埋め込み・抽出・名寄せを行い、振り分け直す")
+    lm.add_argument("--limit", type=int, help="今回抽出する最大件数")
+    lm.add_argument("--check", action="store_true", help="Ollama への接続とモデルの有無だけ確認する")
+
+    wl = sub.add_parser("watchlist", help="注目対象台帳（watchlist.yaml）の操作")
+    wl.add_argument("action", choices=["sync", "list", "unknown"], nargs="?", default="list",
+                    help="unknown=台帳にない固有名詞のうち、直近7日によく出たもの（追加候補）")
+
+    dg = sub.add_parser("digest", help="日次まとめを作る")
+    dg.add_argument("--hours", type=int, default=24)
+    dg.add_argument("--send", action="store_true", help="Slack・メールに送る（未設定なら標準出力のみ）")
+
+    tn = sub.add_parser("test-notify", help="Slack・メールにテストメッセージを送って設定を確かめる")
+    tn.add_argument("--no-mail", action="store_true")
 
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
@@ -138,9 +161,15 @@ def main(argv: list[str] | None = None) -> int:
         logging.info("テーマ台帳がありません: %s", cfg.themes_file)
         return []
 
+    def sync_wl() -> None:
+        if cfg.watchlist_file and cfg.watchlist_file.exists():
+            sync_watchlist(conn, load_watchlist(cfg.watchlist_file))
+
     def run_assign() -> None:
+        sync_wl()
         changed = sync_th()
         s1 = assign_stories(conn)
+        tag_new_stories(conn)
         s2 = assign_cases(conn)
         if changed:
             s3 = assign_cases(conn, case_ids=changed, days=30)
@@ -151,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "init":
         sync()
+        sync_wl()
         sync_th()
         print(f"DB: {cfg.db_path}")
         return 0
@@ -322,7 +352,73 @@ def main(argv: list[str] | None = None) -> int:
         return review(conn, args.ref, args.list)
 
     if args.cmd in ("group", "story"):
+        if args.split:
+            new = split_article(conn, args.id)
+            print(f"記事 {args.id} を記事群 {new} に分けました（以後、埋め込みでまとめ直しません）")
+            return 0
         return show_story(conn, args.id, local)
+
+    if args.cmd == "llm":
+        lc = LlmConfig.from_config(cfg)
+        if args.check:
+            if lc is None:
+                print("LLM が未設定です（config.yaml の llm.url か環境変数 OLLAMA_URL）")
+                return 1
+            c = OllamaClient(lc)
+            try:
+                names = c.models()
+            except Exception as e:
+                print(f"Ollama に接続できません: {e}")
+                return 1
+            finally:
+                c.close()
+            for m in (lc.model, lc.embed_model):
+                if m:
+                    print(f"{'○' if OllamaClient.has(names, m) else '×'} {m}")
+            return 0
+        sync_wl()
+        sync_th()
+        st = run_llm(conn, lc, limit=args.limit)
+        if st.skipped_reason:
+            print(st.skipped_reason)
+            return 0
+        print(f"埋め込み {st.embedded}件　抽出 {st.extracted}件（失敗 {st.errors}）　日英などでまとめた記事群 {st.merged}件　"
+              f"振り分け: 自動 {st.assigned_auto} / 確認待ち {st.assigned_pending}")
+        return 0
+
+    if args.cmd == "watchlist":
+        if args.action == "sync":
+            sync_wl()
+            print("注目対象台帳を反映しました")
+            return 0
+        if args.action == "unknown":
+            for k, n, c in unknown_names(conn):
+                print(f"{c:>4}回  {k:<14} {n}")
+            return 0
+        for r in conn.execute("""SELECT w.*, (SELECT COUNT(*) FROM story_entities se WHERE se.entity_id=w.id) AS n
+                                 FROM watch_entities w ORDER BY n DESC, w.id"""):
+            print(f"{r['id']:<28} 記事群 {r['n']:>5}  {r['name']}")
+        return 0
+
+    if args.cmd == "digest":
+        subject, body = build_digest(conn, cfg.timezone, args.hours,
+                                     int((cfg.notify or {}).get("failure_alert_after", 3)))
+        print(body)
+        if args.send:
+            sent, errors = notify.send_all(subject, body)
+            if not sent and not errors:
+                print("\n（送信先が未設定のため送っていません: NEWSINFO_SLACK_WEBHOOK / NEWSINFO_SMTP_HOST など）")
+            for e in errors:
+                print(f"送信失敗: {e}", file=sys.stderr)
+            return 1 if errors else 0
+        return 0
+
+    if args.cmd == "test-notify":
+        sent, errors = notify.send_all("[newsinfo] テスト", "newsinfo からのテストメッセージです。", mail=not args.no_mail)
+        print("送信: " + ("、".join(sent) if sent else "なし（送信先が未設定）"))
+        for e in errors:
+            print(f"失敗: {e}", file=sys.stderr)
+        return 1 if errors else 0
 
     if args.cmd == "status":
         print("フィード:")

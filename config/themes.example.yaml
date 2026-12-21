@@ -8,8 +8,10 @@
 #   keywords.exclude  見出しにあれば対象外、本文にあれば減点
 #   sources    指定した情報源の記事だけを対象にする（省略時はすべて）
 #   threshold  auto（自動で付ける点数、既定 5）/ review（確認待ちにする点数、既定 2）
+#   entities   注目対象台帳（watchlist.yaml）の id。記事群に出てくれば 1つ 2点（4点まで）
 #
 # 点数: 見出しに出たキーワード 1語 3点、本文に出た回数 1回 1点（1語 3点まで）。
+# entities の点は、LLM の抽出と見出しから名寄せした注目対象で数える（newsinfo llm の後に効く）。
 # 英数字だけの語（EU、Iran など）は単語として一致したときだけ数える（EUR などには当たらない）。
 # 定義を変えると、次の collect（または newsinfo assign）で直近30日の記事群を振り分け直す。
 # 人が承認・却下したものはそのまま残る。
@@ -20,24 +22,28 @@ themes:
     keywords:
       any: [ウクライナ, ゼレンスキー, キーウ, クリミア, ドンバス, 停戦協議,
             Ukraine, Ukrainian, Zelensky, Kyiv, Crimea, Donbas]
+    entities: [country:ua, person:zelensky]
 
   - id: iran-israel
     name: イラン、イスラエル
     keywords:
       any: [イラン, イスラエル, ガザ, ハマス, ヒズボラ, フーシ, ネタニヤフ, ハメネイ,
             Iran, Iranian, Israel, Israeli, Gaza, Hamas, Hezbollah, Houthi, Netanyahu, Khamenei]
+    entities: [country:il, country:ir, place:gaza, org:hamas, org:hezbollah, org:houthi, person:netanyahu, person:khamenei]
 
   - id: eu
     name: EU
     keywords:
       any: [EU, 欧州連合, 欧州委員会, 欧州議会, 欧州理事会, フォンデアライエン,
             European Union, European Commission, European Parliament, Brussels, von der Leyen]
+    entities: [org:eu, person:von-der-leyen]
 
   - id: language-education
     name: 国語教育、言語能力
     keywords:
       any: [国語教育, 国語, 読解力, 言語能力, 学習指導要領, PISA, 作文, 語彙,
             literacy, reading comprehension]
+    entities: [org:mext]
     threshold: {auto: 6, review: 3}   # 「国語」は他の文脈でも出るので少し厳しめ
 
   - id: security
@@ -48,12 +54,14 @@ themes:
             サイバーセキュリティ, 個人情報, 不正送金,
             cyberattack, cyber attack, data breach, ransomware, hackers, cybersecurity]
       exclude: [CVE]
+    entities: [org:nisc]
 
   - id: immigration
     name: 移民問題
     keywords:
       any: [移民, 難民, 外国人労働者, 入管, 出入国在留管理, 育成就労, 技能実習, 特定技能, 不法滞在, 外国人政策,
             immigration, immigrants, migrants, migration, asylum, refugees, deportation]
+    entities: [org:isa]
 
   - id: powerpoint
     name: PowerPoint
