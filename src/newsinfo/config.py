@@ -12,6 +12,7 @@ import yaml
 class Config:
     data_dir: Path
     sources_file: Path
+    themes_file: Path | None = None
     user_agent: str = "newsinfo/0.1 (personal news clipping tool)"
     timezone: str = "Asia/Tokyo"
     # 同じドメインへの連続アクセスの間隔（秒）
@@ -50,7 +51,8 @@ def load_config(path: str | os.PathLike | None) -> Config:
         base = Path(path).resolve().parent
     data_dir = Path(raw.get("data_dir") or os.environ.get("NEWSINFO_DATA_DIR") or "./data")
     sources_file = Path(raw.get("sources_file") or os.environ.get("NEWSINFO_SOURCES") or base / "sources.yaml")
-    d = Config(data_dir=data_dir, sources_file=sources_file)
+    themes_file = Path(raw.get("themes_file") or os.environ.get("NEWSINFO_THEMES") or base / "themes.yaml")
+    d = Config(data_dir=data_dir, sources_file=sources_file, themes_file=themes_file)
     for k in ("user_agent", "timezone"):
         if raw.get(k):
             setattr(d, k, raw[k])

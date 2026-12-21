@@ -16,6 +16,9 @@ from .rawstore import RawStore
 from .runner import CollectStats, DomainThrottle, collect_feeds, fetch_bodies, make_client
 from .sources import load_sources, sync_sources
 from .store import latest_version
+from .stories import assign_stories
+from .themes import assign_cases, create_case, decide, load_themes, resolve_case, sync_themes
+from .views import list_cases, review, show_story, view_case
 
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
@@ -72,6 +75,41 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("status", help="フィードごとの取得状況と記事の件数")
 
+    th = sub.add_parser("themes", help="テーマ台帳（themes.yaml）の操作")
+    th.add_argument("action", choices=["sync", "list"], nargs="?", default="list")
+
+    asg = sub.add_parser("assign", help="記事を記事群にまとめ、テーマ・事案に振り分ける（collect の後にも自動で動く）")
+    asg.add_argument("--redo", help="このテーマ・事案（番号かテーマ id）の振り分けをやり直す")
+    asg.add_argument("--days", type=int, default=30, help="--redo で対象にする期間（日）")
+
+    vw = sub.add_parser("view", help="テーマ・事案の最近の記事群を表示する")
+    vw.add_argument("ref", help="テーマ id（ukraine など）または事案の番号")
+    vw.add_argument("--days", type=int, default=7)
+    vw.add_argument("--pending", action="store_true", help="確認待ちも出す")
+
+    cs = sub.add_parser("case", help="事案の操作")
+    csub = cs.add_subparsers(dest="case_cmd", required=True)
+    cn = csub.add_parser("new", help="事案を作る")
+    cn.add_argument("name")
+    cn.add_argument("--kw", action="append", required=True, help="キーワード（複数可）")
+    cn.add_argument("--exclude", action="append", help="除外キーワード（複数可）")
+    cn.add_argument("--theme", help="親テーマ（テーマ id）")
+    cn.add_argument("--days", type=int, default=30, help="作成時にさかのぼって振り分ける期間（日）")
+    csub.add_parser("list", help="テーマ・事案の一覧")
+    cc = csub.add_parser("close", help="事案を終了する（振り分けの対象から外す）")
+    cc.add_argument("ref")
+    for name, hlp in (("add", "記事群をテーマ・事案に付ける"), ("remove", "記事群をテーマ・事案から外す")):
+        x = csub.add_parser(name, help=hlp)
+        x.add_argument("ref")
+        x.add_argument("story", type=int, nargs="+", help="記事群の番号（newsinfo view で [ ] 内に出る番号）")
+
+    rv = sub.add_parser("review", help="確認待ちを1件ずつ承認・却下する")
+    rv.add_argument("ref", nargs="?", help="テーマ・事案を絞る")
+    rv.add_argument("--list", action="store_true", help="一覧だけ出す（対話しない）")
+
+    so = sub.add_parser("group", aliases=["story"], help="記事群（同じ内容の記事の束）を表示する")
+    so.add_argument("id", type=int)
+
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -94,8 +132,26 @@ def main(argv: list[str] | None = None) -> int:
         else:
             logging.warning("情報源台帳がありません: %s", cfg.sources_file)
 
+    def sync_th() -> list[int]:
+        if cfg.themes_file and cfg.themes_file.exists():
+            return sync_themes(conn, load_themes(cfg.themes_file))
+        logging.info("テーマ台帳がありません: %s", cfg.themes_file)
+        return []
+
+    def run_assign() -> None:
+        changed = sync_th()
+        s1 = assign_stories(conn)
+        s2 = assign_cases(conn)
+        if changed:
+            s3 = assign_cases(conn, case_ids=changed, days=30)
+            s2.auto += s3.auto
+            s2.pending += s3.pending
+        print(f"記事群: 新規 {s1.new_stories} / 既存の記事群に追加 {s1.joined}　振り分け: 自動 {s2.auto} / 確認待ち {s2.pending}"
+              + (f"（定義の変わったテーマ {len(changed)} 件は直近30日を振り分け直し）" if changed else ""))
+
     if args.cmd == "init":
         sync()
+        sync_th()
         print(f"DB: {cfg.db_path}")
         return 0
 
@@ -136,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
               f"失敗 {stats.bodies_failed}")
         for e in stats.errors:
             print(f"  失敗: {e}")
+        run_assign()
         return 1 if stats.feeds_failed and not stats.feeds_ok else 0
 
     if args.cmd == "add":
@@ -204,6 +261,68 @@ def main(argv: list[str] | None = None) -> int:
         print()
         print(v["body"] if v else (r["summary"] or "(本文なし)"))
         return 0
+
+    if args.cmd == "themes":
+        if args.action == "sync":
+            changed = sync_th()
+            print(f"テーマ台帳を反映しました（定義の変わったテーマ {len(changed)} 件。"
+                  "振り分け直しは次の collect か newsinfo assign で行います）")
+            return 0
+        return list_cases(conn, local, themes_only=True)
+
+    if args.cmd == "assign":
+        if args.redo:
+            sync_th()
+            c = resolve_case(conn, args.redo)
+            if not c:
+                print("テーマ・事案が見つかりません", file=sys.stderr)
+                return 1
+            s = assign_cases(conn, case_ids=[c["id"]], days=args.days)
+            print(f"{c['name']}: 自動 {s.auto} / 確認待ち {s.pending}")
+            return 0
+        run_assign()
+        return 0
+
+    if args.cmd == "view":
+        return view_case(conn, args.ref, args.days, args.pending, local)
+
+    if args.cmd == "case":
+        if args.case_cmd == "new":
+            parent = None
+            if args.theme:
+                p = resolve_case(conn, args.theme)
+                if not p or p["level"] != "theme":
+                    print(f"テーマが見つかりません: {args.theme}", file=sys.stderr)
+                    return 1
+                parent = p["id"]
+            cid = create_case(conn, args.name, args.kw, args.exclude, parent)
+            s = assign_cases(conn, case_ids=[cid], days=args.days)
+            print(f"事案 {cid}「{args.name}」を作りました（直近{args.days}日: 自動 {s.auto} / 確認待ち {s.pending}）")
+            return 0
+        if args.case_cmd == "list":
+            return list_cases(conn, local)
+        c = resolve_case(conn, args.ref)
+        if not c:
+            print("テーマ・事案が見つかりません", file=sys.stderr)
+            return 1
+        if args.case_cmd == "close":
+            if c["level"] == "theme":
+                print("テーマは閉じられません（themes.yaml で enabled: false にしてください）", file=sys.stderr)
+                return 1
+            conn.execute("UPDATE cases SET state='closed' WHERE id=?", (c["id"],))
+            conn.commit()
+            print(f"事案 {c['id']} を終了しました")
+            return 0
+        for sid in args.story:
+            decide(conn, c["id"], sid, accept=(args.case_cmd == "add"))
+        print(f"{c['name']}: {len(args.story)} 件を{'付けました' if args.case_cmd == 'add' else '外しました'}")
+        return 0
+
+    if args.cmd == "review":
+        return review(conn, args.ref, args.list)
+
+    if args.cmd in ("group", "story"):
+        return show_story(conn, args.id, local)
 
     if args.cmd == "status":
         print("フィード:")

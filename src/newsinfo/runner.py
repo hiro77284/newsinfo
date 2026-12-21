@@ -81,8 +81,11 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
                   stats: CollectStats, source_ids: list[str] | None = None, force: bool = False) -> None:
     now = datetime.now(timezone.utc)
     cutoff = (now - timedelta(days=cfg.max_age_days)).isoformat()
+    future = (now + timedelta(hours=1)).isoformat()
     q = """SELECT f.*, s.interval_min, s.fetch_body, s.lang AS src_lang FROM feeds f
            JOIN sources s ON s.id=f.source_id WHERE f.enabled=1 AND s.enabled=1"""
+    # 以前の取り込みで未来の日時のまま入った記事も直す
+    conn.execute("UPDATE articles SET published_at=NULL WHERE published_at > ?", (future,))
     rows = conn.execute(q).fetchall()
     for f in rows:
         if source_ids and f["source_id"] not in source_ids:
@@ -107,7 +110,7 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
             stats.feeds_ok += 1
             conn.commit()
             continue
-        n_new = n_old = 0
+        n_new = n_old = n_future = 0
         excludes = exclude_patterns(conn, f["source_id"])
         for it in items:
             if not it.url:
@@ -115,6 +118,10 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
             if it.published_at and it.published_at < cutoff:
                 n_old += 1
                 continue
+            if it.published_at and it.published_at > future:
+                # 未来の日時（フィード側の時差の誤りなど）は信用せず、見つけた時刻を公開日時とする
+                it.published_at = None
+                n_future += 1
             url = canon_url(it.url)
             sid = lookup_source(conn, url) or f["source_id"]
             status = "pending" if f["fetch_body"] else "headline"
@@ -130,8 +137,9 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
                           etag=?, last_modified=? WHERE url=?""",
                      (now_iso(), now_iso(), len(items), etag, lastmod, f["url"]))
         conn.commit()
-        log.info("%s %s: %d件（新規 %d%s）", f["source_id"], f["label"] or f["url"], len(items), n_new,
-                 f"、{cfg.max_age_days}日より古いもの {n_old}" if n_old else "")
+        log.info("%s %s: %d件（新規 %d%s%s）", f["source_id"], f["label"] or f["url"], len(items), n_new,
+                 f"、{cfg.max_age_days}日より古いもの {n_old}" if n_old else "",
+                 f"、未来の日時 {n_future}（見つけた時刻で登録）" if n_future else "")
 
 
 def _fetch_feed(client: HttpClient, throttle: DomainThrottle, f: sqlite3.Row, force: bool):
