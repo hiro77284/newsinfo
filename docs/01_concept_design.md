@@ -401,6 +401,8 @@ LLM の処理は secinfo と同じマシンの Ollama を共有するので、�
 
 配置は secinfo と同じサーバに同居する（v0.2 で確定）。リポジトリ・DB・venv・systemd ユニットは別にし、Ollama は共有する。
 
+実装状況: Step 1〜3 は実装済み（Step 3 は 2026-12）。
+
 Step 1〜2 は secinfo のコード（httpclient、rawstore、runner、notify、digest、web）をコピーして始める。共通ライブラリとして切り出すのは、両方が安定してからでよい。
 
 ## 14. リスクと留意点

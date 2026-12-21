@@ -4,7 +4,7 @@
   1. URL・canonical URL の一致（同じ記事の別 URL）
   2./3. 本文の近似一致（SimHash。通信社配信の転載、軽微な改変、改版）
 本文のない記事（見出しのみ）は、正規化した見出しの一致で判定する。
-段階 4（埋め込みによる日英をまたぐ判定）は Step 3 で追加する。
+段階 4（埋め込みによる日英をまたぐ判定）は merge_by_embedding（LLM の処理の後に動く）。
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ import re
 import sqlite3
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .util import now_iso
 
@@ -91,13 +91,13 @@ def assign_stories(conn: sqlite3.Connection, limit: int | None = None) -> StoryS
         """SELECT * FROM articles WHERE story_id IS NULL AND status != 'pending'
            ORDER BY COALESCE(published_at, first_seen_at) LIMIT ?""", (limit or -1,)).fetchall()
     for a in rows:
-        sid = _find_story(conn, a)
+        sid, how = _find_story(conn, a)
         if sid is None:
-            sid = _new_story(conn, a)
+            sid, how = _new_story(conn, a), "new"
             st.new_stories += 1
         else:
             st.joined += 1
-        conn.execute("UPDATE articles SET story_id=? WHERE id=?", (sid, a["id"]))
+        conn.execute("UPDATE articles SET story_id=?, story_match=? WHERE id=?", (sid, how, a["id"]))
         _refresh_story(conn, sid)
     conn.commit()
     return st
@@ -107,14 +107,14 @@ def _when(a: sqlite3.Row) -> str:
     return a["published_at"] or a["first_seen_at"]
 
 
-def _find_story(conn: sqlite3.Connection, a: sqlite3.Row) -> int | None:
+def _find_story(conn: sqlite3.Connection, a: sqlite3.Row) -> tuple[int | None, str | None]:
     # 段階 1: URL・canonical の一致
     urls = [u for u in (a["url"], a["canonical_url"]) if u]
     for u in urls:
         r = conn.execute("""SELECT story_id FROM articles WHERE story_id IS NOT NULL AND id != ?
                             AND (url=? OR canonical_url=?) LIMIT 1""", (a["id"], u, u)).fetchone()
         if r:
-            return r["story_id"]
+            return r["story_id"], "url"
     when = datetime.fromisoformat(_when(a))
     lo = (when - timedelta(days=WINDOW_DAYS)).isoformat()
     hi = (when + timedelta(days=WINDOW_DAYS)).isoformat()
@@ -128,15 +128,15 @@ def _find_story(conn: sqlite3.Connection, a: sqlite3.Row) -> int | None:
             if d <= SIMHASH_MAX_DIST and (best is None or d < best[0]):
                 best = (d, s["id"])
         if best:
-            return best[1]
+            return best[1], "simhash"
     # 本文がない・短い: 見出しの一致
     k = title_key(a["title"])
     if k:
         r = conn.execute("""SELECT id FROM stories WHERE title_key=? AND last_published_at >= ?
                             AND first_published_at <= ? LIMIT 1""", (k, lo, hi)).fetchone()
         if r:
-            return r["id"]
-    return None
+            return r["id"], "title"
+    return None, None
 
 
 def _new_story(conn: sqlite3.Connection, a: sqlite3.Row) -> int:
@@ -180,3 +180,123 @@ def story_text(conn: sqlite3.Connection, story_id: int, limit: int = 4000) -> tu
         if not body:
             body = _article_text(conn, a) or a["summary"] or ""
     return " / ".join(titles[:5]), body[:limit]
+
+
+# ---- 段階 4: 埋め込みによる判定（日英をまたぐ同じ記事群） ----
+
+EMBED_SAME_LANG = 0.90     # 同じ言語どうしでまとめる類似度
+EMBED_CROSS_LANG = 0.88    # 日英をまたぐとき（多言語埋め込みは言語が違うと類似度が下がりやすい）
+EMBED_WINDOW_DAYS = 2
+
+
+def _cos(a: list[float], b: list[float]) -> float:
+    s = na = nb = 0.0
+    for x, y in zip(a, b):
+        s += x * y
+        na += x * x
+        nb += y * y
+    return s / ((na ** 0.5) * (nb ** 0.5) or 1.0)
+
+
+def _story_lang(conn, sid: int) -> str | None:
+    r = conn.execute("""SELECT a.lang FROM stories s JOIN articles a ON a.id=s.lead_article_id WHERE s.id=?""",
+                     (sid,)).fetchone()
+    return (r["lang"] or "")[:2] or None if r else None
+
+
+def _entities(conn, sid: int) -> set[str]:
+    return {r["entity_id"] for r in conn.execute("SELECT entity_id FROM story_entities WHERE story_id=?", (sid,))}
+
+
+def _has_split(conn, sid: int) -> bool:
+    """人が分けた記事群は、埋め込みでまとめ直さない."""
+    return conn.execute("SELECT 1 FROM articles WHERE story_id=? AND story_match='split' LIMIT 1",
+                        (sid,)).fetchone() is not None
+
+
+def merge_by_embedding(conn: sqlite3.Connection, story_ids: list[int] | None = None) -> int:
+    """埋め込みが近く、注目対象（名寄せ後の固有名詞）が重なる記事群を1つにまとめる。まとめた数を返す.
+
+    誤ってまとめる危険があるので、どちらにも注目対象が1つ以上あり、かつ重なることを条件にする。
+    まとめた記事には story_match='embedding' を記録し、newsinfo group split で戻せる。
+    """
+    from .llm import unpack
+
+    if story_ids is None:
+        since = (datetime.now(timezone.utc) - timedelta(days=EMBED_WINDOW_DAYS * 2)).isoformat()
+        story_ids = [r["id"] for r in conn.execute(
+            "SELECT id FROM stories WHERE embedding IS NOT NULL AND last_published_at >= ?", (since,))]
+    merged = 0
+    gone: set[int] = set()
+    for sid in story_ids:
+        if sid in gone:
+            continue
+        s = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
+        if not s or s["embedding"] is None:
+            continue
+        ents = _entities(conn, sid)
+        if not ents or _has_split(conn, sid):
+            continue
+        v = unpack(s["embedding"])
+        lang = _story_lang(conn, sid)
+        when = datetime.fromisoformat(s["first_published_at"])
+        lo = (when - timedelta(days=EMBED_WINDOW_DAYS)).isoformat()
+        hi = (when + timedelta(days=EMBED_WINDOW_DAYS)).isoformat()
+        for o in conn.execute("""SELECT id, embedding FROM stories WHERE id != ? AND embedding IS NOT NULL
+                                 AND first_published_at BETWEEN ? AND ?""", (sid, lo, hi)).fetchall():
+            if o["id"] in gone:
+                continue
+            oents = _entities(conn, o["id"])
+            if not oents or not (ents & oents) or _has_split(conn, o["id"]):
+                continue
+            th = EMBED_SAME_LANG if _story_lang(conn, o["id"]) == lang else EMBED_CROSS_LANG
+            if _cos(v, unpack(o["embedding"])) < th:
+                continue
+            keep, drop = sorted((sid, o["id"]))
+            _merge(conn, keep, drop)
+            gone.add(drop)
+            merged += 1
+            if drop == sid:
+                break
+    conn.commit()
+    return merged
+
+
+def _merge(conn: sqlite3.Connection, keep: int, drop: int) -> None:
+    """記事群 drop を keep にまとめる。テーマ・事案への付け方は強い方（承認 > 自動 > 確認待ち、却下は残す）を残す."""
+    conn.execute("UPDATE articles SET story_id=?, story_match='embedding' WHERE story_id=?", (keep, drop))
+    rank = {"rejected": 4, "accepted": 3, "auto": 2, "pending": 1}
+    for r in conn.execute("SELECT * FROM case_stories WHERE story_id=?", (drop,)).fetchall():
+        k = conn.execute("SELECT * FROM case_stories WHERE case_id=? AND story_id=?", (r["case_id"], keep)).fetchone()
+        if k is None:
+            conn.execute("UPDATE case_stories SET story_id=? WHERE case_id=? AND story_id=?", (keep, r["case_id"], drop))
+        else:
+            if rank[r["state"]] > rank[k["state"]]:
+                conn.execute("UPDATE case_stories SET state=?, score=MAX(score, ?) WHERE case_id=? AND story_id=?",
+                             (r["state"], r["score"], r["case_id"], keep))
+            conn.execute("DELETE FROM case_stories WHERE case_id=? AND story_id=?", (r["case_id"], drop))
+    conn.execute("INSERT OR IGNORE INTO story_entities (story_id, entity_id) "
+                 "SELECT ?, entity_id FROM story_entities WHERE story_id=?", (keep, drop))
+    conn.execute("DELETE FROM story_entities WHERE story_id=?", (drop,))
+    conn.execute("DELETE FROM llm_results WHERE story_id=?", (drop,))
+    conn.execute("DELETE FROM stories WHERE id=?", (drop,))
+    _refresh_story(conn, keep)
+    conn.execute("UPDATE stories SET matched_at=NULL WHERE id=?", (keep,))   # 振り分けをやり直す
+
+
+def split_article(conn: sqlite3.Connection, article_id: int) -> int:
+    """記事を今の記事群から外し、その記事だけの新しい記事群にする（誤ってまとめたとき）。新しい記事群の id を返す."""
+    a = conn.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    if not a:
+        raise ValueError(f"記事 {article_id} がありません")
+    old = a["story_id"]
+    n = conn.execute("SELECT COUNT(*) FROM articles WHERE story_id=?", (old,)).fetchone()[0] if old else 0
+    if old and n <= 1:
+        return old
+    new = _new_story(conn, a)
+    conn.execute("UPDATE articles SET story_id=?, story_match='split' WHERE id=?", (new, article_id))
+    if old:
+        _refresh_story(conn, old)
+    _refresh_story(conn, new)
+    conn.commit()
+    return new

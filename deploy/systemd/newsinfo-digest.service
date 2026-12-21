@@ -1,0 +1,18 @@
+# newsinfo の日次まとめ（Slack・メール）。送り先は /etc/newsinfo/newsinfo.env
+[Unit]
+Description=newsinfo daily digest
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=newsinfo
+Group=newsinfo
+EnvironmentFile=/etc/newsinfo/newsinfo.env
+ExecStart=/envs/newsinfo/bin/newsinfo -c /etc/newsinfo/config.yaml digest --send
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/newsinfo
+PrivateTmp=yes

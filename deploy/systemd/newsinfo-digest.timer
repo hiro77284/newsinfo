@@ -1,0 +1,10 @@
+[Unit]
+Description=newsinfo daily digest (07:30 JST)
+
+[Timer]
+# 06:50 の collect と 07:20 の llm の後に送る（secinfo の日次まとめ 08:00 より前）
+OnCalendar=*-*-* 07:30:00 Asia/Tokyo
+Persistent=true
+
+[Install]
+WantedBy=timers.target

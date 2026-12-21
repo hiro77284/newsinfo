@@ -146,6 +146,32 @@ CREATE TABLE IF NOT EXISTS case_stories (
   PRIMARY KEY (case_id, story_id)
 );
 CREATE INDEX IF NOT EXISTS idx_case_stories_state ON case_stories(state);
+
+-- LLM の結果（記事群ごと）
+CREATE TABLE IF NOT EXISTS llm_results (
+  story_id INTEGER NOT NULL REFERENCES stories(id),
+  task TEXT NOT NULL,                    -- extract
+  model TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  result TEXT,                           -- JSON（失敗時は NULL）
+  error TEXT,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (story_id, task, model, prompt_version)
+);
+
+-- 注目対象台帳（watchlist.yaml から同期）と、記事群に出てくる注目対象
+CREATE TABLE IF NOT EXISTS watch_entities (
+  id TEXT PRIMARY KEY,                   -- country:ua / org:eu / person:zelensky など
+  type TEXT NOT NULL,
+  name TEXT NOT NULL,
+  names TEXT NOT NULL                    -- JSON: 別名（日英）
+);
+CREATE TABLE IF NOT EXISTS story_entities (
+  story_id INTEGER NOT NULL REFERENCES stories(id),
+  entity_id TEXT NOT NULL,
+  PRIMARY KEY (story_id, entity_id)
+);
+CREATE INDEX IF NOT EXISTS idx_story_entities_entity ON story_entities(entity_id);
 """
 
 
@@ -166,4 +192,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sources ADD COLUMN exclude_urls TEXT")
     if "options" not in {r["name"] for r in conn.execute("PRAGMA table_info(feeds)")}:
         conn.execute("ALTER TABLE feeds ADD COLUMN options TEXT")
+    if "story_match" not in {r["name"] for r in conn.execute("PRAGMA table_info(articles)")}:
+        conn.execute("ALTER TABLE articles ADD COLUMN story_match TEXT")   # どの方法で記事群に入ったか
+    if "embedding" not in {r["name"] for r in conn.execute("PRAGMA table_info(stories)")}:
+        conn.execute("ALTER TABLE stories ADD COLUMN embedding BLOB")      # 代表記事の埋め込み（float32）
     conn.commit()

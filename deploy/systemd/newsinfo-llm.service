@@ -1,0 +1,20 @@
+# newsinfo の LLM 処理（埋め込み → 抽出 → 注目対象の名寄せ → 記事群のまとめ → 振り分け直し）
+# Ollama（別マシン）が止まっていても失敗にはせず、次回に回す
+[Unit]
+Description=newsinfo llm
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=newsinfo
+Group=newsinfo
+EnvironmentFile=/etc/newsinfo/newsinfo.env
+ExecStart=/envs/newsinfo/bin/newsinfo -c /etc/newsinfo/config.yaml llm
+Nice=10
+TimeoutStartSec=55min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/newsinfo
+PrivateTmp=yes

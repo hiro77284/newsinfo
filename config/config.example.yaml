@@ -14,3 +14,21 @@ max_age_days: 7          # フィードのうちこれより古い記事は取�
 http:
   timeout: 30
   max_retries: 2
+
+watchlist_file: /etc/newsinfo/watchlist.yaml   # 注目対象台帳（省略時は config.yaml と同じ場所）
+
+# ローカル LLM（Ollama）。secinfo と同じ Ollama を使う。url は環境変数 OLLAMA_URL でもよい。
+# url がなければ LLM の処理は行わない（収集・振り分けはそのまま動く）。
+llm:
+  # url: http://192.168.x.x:11434
+  model: qwen3:8b          # 抽出（要旨・固有名詞・出来事・数値・未確定点）
+  embed_model: bge-m3      # 埋め込み（日英をまたぐ記事群の統合）。ollama pull bge-m3 が必要。空にすると使わない
+  num_ctx: 8192
+  max_input_chars: 5000    # LLM に渡す本文の長さ
+  timeout: 180
+  max_items: 100           # 1回の抽出の上限（溢れた分は次回）
+  max_embeds: 500          # 1回の埋め込みの上限
+
+# 日次まとめ（newsinfo digest --send）。送り先は newsinfo.env の環境変数で設定する。
+notify:
+  failure_alert_after: 3   # 取得失敗がこの回数続いた情報源を日次まとめに載せる
