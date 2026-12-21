@@ -6,7 +6,7 @@ from conftest import fixture
 
 def test_rss2():
     items = parse_feed(fixture("rss2.xml"))
-    assert len(items) == 3
+    assert len(items) == 4
     assert items[0].title == "EU leaders agree new sanctions package"
     assert items[0].summary == "The package targets energy exports."
     assert items[0].published_at == "2026-12-12T10:00:00+00:00"

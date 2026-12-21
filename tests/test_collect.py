@@ -38,8 +38,10 @@ def test_collect_and_bodies(conn, cfg):
     collect_feeds(conn, cfg, client, throttle, stats)
     # note-a のフィードは 404 → 失敗として記録
     assert stats.feeds_ok == 2 and stats.feeds_failed == 1
-    # BBC 2件（古い1件は除外）＋ サイトマップ 1件（子2つは同じ記事）
-    assert stats.new_articles == 3
+    # BBC 3件（古い1件は除外）＋ サイトマップ 1件（子2つは同じ記事）
+    assert stats.new_articles == 4
+    vid = conn.execute("SELECT status FROM articles WHERE url='https://bbc.com/news/videos/vid789'").fetchone()
+    assert vid["status"] == "headline"   # exclude_urls に当たる動画ページは本文を取りに行かない
     assert "https://example-wire.com/sitemap-news-3.xml" not in calls   # 子サイトマップは先頭2つまで
     wire = conn.execute("SELECT * FROM articles WHERE source_id='wire'").fetchone()
     assert wire["status"] == "headline" and wire["title"] == "EU migration pact takes effect"
@@ -51,6 +53,7 @@ def test_collect_and_bodies(conn, cfg):
     assert a["canonical_url"] == "https://news.example.jp/articles/20261212-eu"
     v = conn.execute("SELECT * FROM article_versions WHERE article_id=?", (a["id"],)).fetchone()
     assert "制裁" in v["body"] and v["raw_path"].startswith("bbc/")
+    assert "https://bbc.com/news/videos/vid789" not in calls
     d = conn.execute("SELECT * FROM articles WHERE url='https://bbc.com/news/articles/def456'").fetchone()
     assert d["status"] == "deleted"
 
@@ -108,3 +111,31 @@ def test_sources_yaml_example_loads():
     assert {"nhk", "bbc", "reuters", "kantei", "meti", "nikkei-xtech", "note-tag-powerpoint"} <= ids
     reuters = next(d for d in defs if d.id == "reuters")
     assert reuters.fetch_body is False and reuters.feeds[0].type == "sitemap"
+
+
+def test_exclude_applies_to_already_pending(conn, cfg):
+    """台帳に exclude_urls を足す前に登録された記事も、本文取得の時点で見出しだけにする."""
+    setup(conn, cfg)
+    from newsinfo.store import insert_article
+    aid, _ = insert_article(conn, url="https://bbc.com/news/videos/old1", source_id="bbc", origin="feed")
+    client, calls = mock_client({})
+    stats = CollectStats()
+    fetch_bodies(conn, cfg, client, DomainThrottle(0), stats, RawStore(cfg.raw_dir))
+    assert calls == []
+    assert conn.execute("SELECT status FROM articles WHERE id=?", (aid,)).fetchone()[0] == "headline"
+
+
+def test_migrate_adds_exclude_column(tmp_path):
+    import sqlite3
+    from newsinfo.db import connect
+    p = tmp_path / "old.db"
+    c = sqlite3.connect(p)
+    c.execute("CREATE TABLE sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'unknown', "
+              "lang TEXT, primary_src INTEGER NOT NULL DEFAULT 0, reliability TEXT, paywall TEXT NOT NULL DEFAULT 'none', "
+              "fetch_body INTEGER NOT NULL DEFAULT 1, interval_min INTEGER NOT NULL DEFAULT 60, notes TEXT, "
+              "auto INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, "
+              "updated_at TEXT NOT NULL)")
+    c.commit(); c.close()
+    conn = connect(p)
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}
+    assert "exclude_urls" in cols

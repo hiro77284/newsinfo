@@ -1,6 +1,7 @@
 """情報源台帳（sources.yaml）の読み込みと DB への同期、URL からの情報源の判定."""
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ class SourceDef:
     feeds: list[FeedDef] = field(default_factory=list)
     notes: str | None = None
     enabled: bool = True
+    exclude_urls: list[str] = field(default_factory=list)   # 本文を取りに行かない URL（正規表現）
 
 
 def _interval(v) -> int:
@@ -88,7 +90,19 @@ def load_sources(path: Path) -> list[SourceDef]:
             url_prefixes=[p.lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
                           for p in s.get("url_prefixes") or []],
             feeds=feeds, notes=s.get("notes"), enabled=bool(s.get("enabled", True)),
+            exclude_urls=_patterns(sid, s.get("exclude_urls")),
         ))
+    return out
+
+
+def _patterns(sid: str, v) -> list[str]:
+    out = []
+    for p in v or []:
+        try:
+            re.compile(p)
+        except re.error as e:
+            raise ValueError(f"{sid}: exclude_urls の正規表現が不正です: {p!r}（{e}）") from e
+        out.append(p)
     return out
 
 
@@ -99,14 +113,16 @@ def sync_sources(conn: sqlite3.Connection, defs: list[SourceDef]) -> None:
     for d in defs:
         conn.execute(
             """INSERT INTO sources (id, name, kind, lang, primary_src, reliability, paywall, fetch_body,
-                 interval_min, notes, auto, enabled, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,0,?,?,?)
+                 interval_min, notes, exclude_urls, auto, enabled, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)
                ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, lang=excluded.lang,
                  primary_src=excluded.primary_src, reliability=excluded.reliability, paywall=excluded.paywall,
                  fetch_body=excluded.fetch_body, interval_min=excluded.interval_min, notes=excluded.notes,
+                 exclude_urls=excluded.exclude_urls,
                  auto=0, enabled=excluded.enabled, updated_at=excluded.updated_at""",
             (d.id, d.name, d.kind, d.lang, int(d.primary), d.reliability, d.paywall, int(d.fetch_body),
-             d.interval_min, d.notes, int(d.enabled), now, now))
+             d.interval_min, d.notes, json.dumps(d.exclude_urls) if d.exclude_urls else None,
+             int(d.enabled), now, now))
         for key in d.domains + d.url_prefixes:
             conn.execute("INSERT INTO source_domains (domain, source_id) VALUES (?,?) "
                          "ON CONFLICT(domain) DO UPDATE SET source_id=excluded.source_id", (key, d.id))
