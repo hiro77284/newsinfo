@@ -31,6 +31,7 @@ from .stories import assign_stories, split_article
 from .themes import assign_cases, create_case, decide, resolve_case
 
 TEMPLATES = Path(__file__).parent / "templates"
+FAVICON = Path(__file__).parent / "static" / "favicon.svg"
 STATE_JA = {"auto": "自動", "pending": "確認待ち", "accepted": "承認", "rejected": "却下"}
 MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み", "split": "分割"}
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
@@ -121,6 +122,13 @@ def create_app(cfg: Config) -> FastAPI:
             if origin and urlparse(origin).netloc != request.headers.get("host"):
                 return PlainTextResponse("別のサイトからの送信は受け付けません", status_code=403)
         return await call_next(request)
+
+    # ---------- アイコン ----------
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")   # ブラウザが決め打ちで取りに来る
+    def favicon():
+        return Response(FAVICON.read_bytes(), media_type="image/svg+xml",
+                        headers={"Cache-Control": "max-age=86400"})
 
     # ---------- ホーム ----------
     @app.get("/", response_class=HTMLResponse)
