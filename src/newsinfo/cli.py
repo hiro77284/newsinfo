@@ -319,8 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "themes":
         if args.action == "sync":
             changed = sync_th()
-            print(f"テーマ台帳を反映しました（定義の変わったテーマ {len(changed)} 件。"
-                  "振り分け直しは次の collect か newsinfo assign で行います）")
+            msg = f"テーマ台帳を反映しました（新設・定義の変わったテーマ {len(changed)} 件）"
+            if changed:
+                # 指紋はもう更新済みなので、ここで振り分け直さないと次の assign では気づけない
+                s = assign_cases(conn, case_ids=changed, days=30)
+                msg += f"。直近30日を振り分け直しました: 自動 {s.auto} / 確認待ち {s.pending}"
+            print(msg)
             return 0
         return list_cases(conn, local, themes_only=True)
 
