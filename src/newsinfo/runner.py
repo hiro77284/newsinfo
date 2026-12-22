@@ -19,7 +19,7 @@ from .rawstore import RawStore
 from .sources import lookup_source
 from .store import add_version, insert_article
 from .urls import canon_url, host_of
-from .util import now_iso
+from .util import now_iso, unescape_all
 
 log = logging.getLogger(__name__)
 
@@ -240,7 +240,7 @@ def save_page(conn, cfg: Config, raw: RawStore, a, content: bytes, content_type:
              published_at=COALESCE(published_at, ?), lang=COALESCE(lang, ?), credit=COALESCE(?, credit),
              canonical_url=COALESCE(?, canonical_url), fetch_attempts=fetch_attempts+1, fetch_error=NULL,
              last_fetched_at=?, updated_at=? WHERE id=?""",
-        (status, x.title, x.author, x.published_at, x.lang, x.credit, canonical, now_iso(), now_iso(), a["id"]))
+        (status, unescape_all(x.title), x.author, x.published_at, x.lang, x.credit, canonical, now_iso(), now_iso(), a["id"]))
     if stats:
         if status == "ok":
             stats.bodies_ok += 1

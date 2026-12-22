@@ -174,3 +174,16 @@ def test_broken_json_is_recorded_and_skipped(conn, cfg, tmp_path):
     # 失敗は1日おくまで再試行しない
     st = run_llm(conn, c, OllamaClient(c, transport=httpx.MockTransport(handler)))
     assert st.errors == 0
+
+
+def test_title_entities_unescaped(conn, cfg):
+    from newsinfo.db import _migrate
+    from newsinfo.feeds import clean_html
+    from newsinfo.util import unescape_all
+    assert clean_html("Ukrainians in &amp;#39;tormented city&amp;#39;") == "Ukrainians in 'tormented city'"
+    assert unescape_all("AT&T") == "AT&T" and unescape_all("Q&amp;A") == "Q&A"
+    sync_sources(conn, load_sources(cfg.sources_file))
+    aid = art(conn, "https://bbc.com/news/x", "Ukrainians in 'x'", BODY_EN)
+    conn.execute("UPDATE articles SET title=? WHERE id=?", ("Ukrainians in &#39;tormented city&#39;", aid))
+    _migrate(conn)          # 既存の DB に残った見出しを直す
+    assert conn.execute("SELECT title FROM articles WHERE id=?", (aid,)).fetchone()[0] == "Ukrainians in 'tormented city'"

@@ -196,4 +196,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE articles ADD COLUMN story_match TEXT")   # どの方法で記事群に入ったか
     if "embedding" not in {r["name"] for r in conn.execute("PRAGMA table_info(stories)")}:
         conn.execute("ALTER TABLE stories ADD COLUMN embedding BLOB")      # 代表記事の埋め込み（float32）
+    # 見出しに残った文字参照（&#39; など）を戻す。直したあとは該当行がなくなるので2回目以降は何もしない
+    from .util import unescape_all
+    for table in ("articles", "stories"):
+        for r in conn.execute(f"SELECT id, title FROM {table} WHERE title LIKE '%&%;%'").fetchall():
+            t = unescape_all(r["title"])
+            if t != r["title"]:
+                conn.execute(f"UPDATE {table} SET title=? WHERE id=?", (t, r["id"]))
     conn.commit()
