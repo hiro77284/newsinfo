@@ -43,6 +43,9 @@ def test_pages(web, conn):
     assert c.get("/feeds").status_code == 200
     assert c.get("/add").status_code == 200
     assert c.get("/review").status_code == 200
+    r = c.get("/favicon.ico")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
+    assert 'rel="icon"' in c.get("/").text
 
 
 def test_review_decide(web, conn):
