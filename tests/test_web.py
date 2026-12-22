@@ -1,0 +1,105 @@
+"""Web 画面: 表示・承認／却下・事案の作成・分割・手動登録."""
+import pytest
+
+pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from newsinfo.sources import load_sources, sync_sources  # noqa: E402
+from newsinfo.stories import assign_stories  # noqa: E402
+from newsinfo.themes import ThemeDef, assign_cases, sync_themes  # noqa: E402
+from newsinfo.web import create_app  # noqa: E402
+
+from test_step2 import BODY_EU, BODY_OTHER, art, story_of  # noqa: E402
+from test_step3 import BODY_EN  # noqa: E402
+
+
+@pytest.fixture
+def web(conn, cfg):
+    sync_sources(conn, load_sources(cfg.sources_file))
+    sync_themes(conn, [ThemeDef(key="eu", name="EU", keywords=["EU", "欧州連合", "European Union"]),
+                       ThemeDef(key="ukraine", name="ウクライナ", keywords=["ウクライナ", "Ukraine"],
+                                auto=20, review=2)])
+    ids = {
+        "eu": art(conn, "https://bbc.com/news/eu", "EU agrees sanctions on Russia", BODY_EN),
+        "ja": art(conn, "https://example-wire.com/eu", "EU、対ロ制裁で合意", BODY_EU, source="wire"),
+        "other": art(conn, "https://bbc.com/news/fukuoka", "Fukuoka prosecutors", BODY_OTHER),
+    }
+    assign_stories(conn)
+    assign_cases(conn)
+    return TestClient(create_app(cfg)), ids
+
+
+def test_pages(web, conn):
+    c, ids = web
+    r = c.get("/")
+    assert r.status_code == 200 and "EU" in r.text and "確認待ち" in r.text
+    assert c.get("/c/eu").status_code == 200
+    assert "EU agrees sanctions" in c.get("/c/eu?days=1").text
+    sid = story_of(conn, ids["eu"])
+    r = c.get(f"/g/{sid}")
+    assert r.status_code == 200 and "EU agrees sanctions" in r.text and "自動" in r.text
+    assert c.get("/g/99999").status_code == 404
+    assert "Fukuoka" in c.get("/search?q=Fukuoka").text
+    assert c.get("/feeds").status_code == 200
+    assert c.get("/add").status_code == 200
+    assert c.get("/review").status_code == 200
+
+
+def test_review_decide(web, conn):
+    c, ids = web
+    sid = story_of(conn, ids["ja"])     # 「ウクライナ」は本文に出るが auto=20 なので確認待ち
+    uk = conn.execute("SELECT id FROM cases WHERE theme_key='ukraine'").fetchone()[0]
+    st = conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?", (uk, sid)).fetchone()
+    assert st and st[0] == "pending"
+    assert "EU、対ロ制裁で合意" in c.get("/review?case=ukraine").text
+    r = c.post("/decide", data={"case_id": uk, "story_id": sid, "accept": 1, "ret": "/review"},
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/review")
+    assert conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?",
+                        (uk, sid)).fetchone()[0] == "accepted"
+    # 外部サイトからの送信は拒否
+    r = c.post("/decide", data={"case_id": uk, "story_id": sid, "accept": 0},
+               headers={"origin": "https://evil.example"})
+    assert r.status_code == 403
+
+
+def test_new_case_and_close(web, conn):
+    c, _ = web
+    r = c.post("/c/eu/new", data={"name": "対ロ制裁", "keywords": "制裁, sanctions", "exclude": "", "days": 30},
+               follow_redirects=False)
+    assert r.status_code == 303
+    cid = conn.execute("SELECT id FROM cases WHERE name='対ロ制裁'").fetchone()[0]
+    assert conn.execute("SELECT COUNT(*) FROM case_stories WHERE case_id=?", (cid,)).fetchone()[0] >= 1
+    assert "対ロ制裁" in c.get(f"/c/{cid}?pending=1").text
+    c.post(f"/c/{cid}/close")
+    assert conn.execute("SELECT state FROM cases WHERE id=?", (cid,)).fetchone()[0] == "closed"
+    # テーマは閉じられない
+    c.post("/c/eu/close")
+    assert conn.execute("SELECT state FROM cases WHERE theme_key='eu'").fetchone()[0] != "closed"
+
+
+def test_split_and_manual_post(web, conn):
+    c, ids = web
+    # 2本を同じ記事群にまとめてから、片方を外す
+    a, b = story_of(conn, ids["eu"]), story_of(conn, ids["other"])
+    conn.execute("UPDATE articles SET story_id=? WHERE id=?", (a, ids["other"]))
+    conn.execute("DELETE FROM case_stories WHERE story_id=?", (b,))
+    conn.execute("DELETE FROM stories WHERE id=?", (b,))
+    conn.commit()
+    r = c.post(f"/g/{a}/split", data={"article_id": ids["other"]}, follow_redirects=False)
+    assert r.status_code == 303
+    assert story_of(conn, ids["other"]) != a
+
+    r = c.post("/add/post", data={"platform": "x", "author": "テスト", "handle": "@t", "url": "",
+                                  "posted_at": "", "body": "EU の首脳会議についての投稿です。"},
+               follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("/g/")
+    assert c.post("/add/url", data={"url": "javascript:alert(1)"}, follow_redirects=False).headers[
+        "location"].startswith("/add")
+
+
+def test_password(cfg, conn, monkeypatch):
+    monkeypatch.setenv("NEWSINFO_WEB_PASSWORD", "pw")
+    c = TestClient(create_app(cfg))
+    assert c.get("/").status_code == 401
+    assert c.get("/", auth=("user", "pw")).status_code == 200

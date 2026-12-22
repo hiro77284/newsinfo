@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}記事群 {{ s.id }}{% endblock %}
+{% block body %}
+<h1>{{ s.title or "(見出しなし)" }} <span class="muted">記事群 {{ s.id }}</span></h1>
+<p class="muted">{{ s.first_published_at | dt("full") }} 〜 {{ s.last_published_at | dt("full") }}　記事 {{ s.n_articles }} 本 / 情報源 {{ s.n_sources }}</p>
+
+<div class="grid2">
+<div>
+  <h2>テーマ・事案</h2>
+  <table>
+  {% for l in links %}
+    <tr><td><a href="/c/{{ l.theme_key or l.id }}">{{ l.name }}</a></td>
+      <td><span class="tag {{ l.link_state }}">{{ STATE_JA[l.link_state] }}</span> <span class="muted">{{ "%.0f"|format(l.score) }}点{% if l.reason %}: {{ l.reason }}{% endif %}</span></td>
+      <td>
+        {% if l.link_state in ("pending", "rejected") %}
+        <form method="post" action="/decide" class="inline"><input type="hidden" name="case_id" value="{{ l.id }}"><input type="hidden" name="story_id" value="{{ s.id }}"><input type="hidden" name="accept" value="1"><button>付ける</button></form>
+        {% endif %}
+        {% if l.link_state != "rejected" %}
+        <form method="post" action="/decide" class="inline"><input type="hidden" name="case_id" value="{{ l.id }}"><input type="hidden" name="story_id" value="{{ s.id }}"><input type="hidden" name="accept" value="0"><button class="no">外す</button></form>
+        {% endif %}
+      </td></tr>
+  {% else %}
+    <tr><td class="muted">どのテーマ・事案にも付いていません</td></tr>
+  {% endfor %}
+  </table>
+  {% if others %}
+  <form method="post" action="/decide" style="margin-top:8px">
+    <input type="hidden" name="story_id" value="{{ s.id }}"><input type="hidden" name="accept" value="1">
+    <select name="case_id">{% for o in others %}<option value="{{ o.id }}">{% if o.parent_id %}└ {% endif %}{{ o.name }}</option>{% endfor %}</select>
+    <button class="sub">に付ける</button>
+  </form>
+  {% endif %}
+  {% if ents %}
+  <h2>注目対象</h2>
+  <p>{% for e in ents %}<span class="tag" title="{{ e.id }}">{{ e.name }}</span> {% endfor %}</p>
+  {% endif %}
+</div>
+<div>
+  <h2>要旨（LLM）</h2>
+  {% if ex %}
+  <p>{{ ex.summary_ja }}</p>
+  <dl class="kv">
+    {% for e in ex.events or [] %}<dt>出来事</dt><dd>{{ e.date or "日付不明" }}　{{ e.text }}</dd>{% endfor %}
+    {% for x in ex.numbers or [] %}<dt>数値</dt><dd>{{ x.item }}: {{ x.value }}</dd>{% endfor %}
+    {% for u in ex.uncertain or [] %}<dt>未確定</dt><dd>{{ u }}</dd>{% endfor %}
+    {% if ex.people %}<dt>人物</dt><dd>{{ ex.people | join("、") }}</dd>{% endif %}
+    {% if ex.organizations %}<dt>組織</dt><dd>{{ ex.organizations | join("、") }}</dd>{% endif %}
+    {% if ex.places %}<dt>地名</dt><dd>{{ ex.places | join("、") }}</dd>{% endif %}
+  </dl>
+  {% else %}
+  <p class="muted">まだ抽出していません（テーマ・事案に付いた記事群だけ、次の newsinfo llm で抽出します）。</p>
+  {% endif %}
+</div>
+</div>
+
+<h2>記事</h2>
+<table>
+  <tr><th>日時</th><th>情報源</th><th>見出し</th><th>状態</th><th></th></tr>
+  {% for a in arts %}
+  <tr>
+    <td class="muted" style="white-space:nowrap">{{ (a.published_at or a.first_seen_at) | dt }}</td>
+    <td>{{ a.src or a.source_id or "-" }}</td>
+    <td>{% if a.id == s.lead_article_id %}★ {% endif %}{% if a.url.startswith("manual:") %}{{ a.title or "(見出しなし)" }}{% else %}<a href="{{ a.url }}" target="_blank" rel="noopener noreferrer">{{ a.title or a.url }}</a>{% endif %}
+      {% if a.summary %}<div class="muted">{{ a.summary[:200] }}</div>{% endif %}</td>
+    <td class="muted">{{ STATUS_JA.get(a.status, a.status) }}{% if a.story_match in MATCH_JA %}<br>{{ MATCH_JA[a.story_match] }}{% endif %}</td>
+    <td>{% if arts|length > 1 %}<form method="post" action="/g/{{ s.id }}/split" class="inline"><input type="hidden" name="article_id" value="{{ a.id }}"><button class="sub" title="この記事だけ別の記事群にする">外す</button></form>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="muted">★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。</p>
+{% endblock %}

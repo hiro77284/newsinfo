@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% from "_macros.html" import story %}
+{% block body %}
+<div class="cards">
+  <div class="card"><a href="/review"><div class="muted">確認待ち</div><div class="n">{{ n_pending }}</div></a></div>
+  <div class="card"><div class="muted">取り込んだ記事（24時間）</div><div class="n">{{ n_articles }}</div></div>
+  <div class="card"><a href="/feeds"><div class="muted">取得に失敗中のフィード</div><div class="n {% if failing %}bad{% endif %}">{{ failing|length }}</div></a></div>
+</div>
+
+<h2>テーマ・事案</h2>
+<table>
+  <tr><th>名前</th><th class="num">24時間</th><th class="num">7日</th><th class="num">確認待ち</th><th>最新</th></tr>
+  {% for c in cases %}
+  <tr>
+    <td>{% if c.parent_id %}　└ {% endif %}<a href="/c/{{ c.theme_key or c.id }}">{{ c.name }}</a>
+      {% if c.kind == "reading" %}<span class="muted">（読むだけ）</span>{% endif %}
+      {% if c.level == "case" %}<span class="muted">（事案）</span>{% endif %}</td>
+    <td class="num">{% if c.n1 %}<a href="/c/{{ c.theme_key or c.id }}?days=1">{{ c.n1 }}</a>{% else %}0{% endif %}</td>
+    <td class="num">{{ c.n7 }}</td>
+    <td class="num">{% if c.np %}<a href="/review?case={{ c.theme_key or c.id }}">{{ c.np }}</a>{% else %}-{% endif %}</td>
+    <td class="muted">{{ c.last_story_at | dt }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="5">テーマがありません（themes.yaml を置いて newsinfo themes sync）</td></tr>
+  {% endfor %}
+</table>
+
+<h2>24時間の主な記事群（情報源の多い順）</h2>
+{% for r in top %}{{ story(r, "/") }}{% else %}<p class="muted">テーマ・事案に付いた新しい記事群はありません。</p>{% endfor %}
+{% endblock %}

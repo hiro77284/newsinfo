@@ -1,0 +1,21 @@
+{% macro story(r, ret, case_id=None, kind="event") %}
+<div class="story">
+  <div class="t">
+    {% if r.state == "pending" %}<span class="tag pending">確認待ち</span>{% endif %}
+    <a href="/g/{{ r.id }}">{{ r.title or "(見出しなし)" }}</a>
+  </div>
+  {% if r.summary_ja and kind != "reading" %}<div class="sum">{{ r.summary_ja }}</div>{% endif %}
+  <div class="meta">
+    {{ r.first_published_at | dt }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}
+    {% if r.cnames %}　{{ r.cnames }}{% endif %}
+    {% if r.reason %}　<span title="当たったキーワード">{{ "%.0f"|format(r.score) }}点: {{ r.reason }}</span>{% endif %}
+    {% if r.url and not r.url.startswith("manual:") %}　<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事</a>{% endif %}
+    {% if case_id %}
+      {% if r.state == "pending" %}
+      <form method="post" action="/decide"><input type="hidden" name="case_id" value="{{ case_id }}"><input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="1"><button>承認</button></form>
+      {% endif %}
+      <form method="post" action="/decide"><input type="hidden" name="case_id" value="{{ case_id }}"><input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="0"><button class="no">{% if r.state == "pending" %}却下{% else %}外す{% endif %}</button></form>
+    {% endif %}
+  </div>
+</div>
+{% endmacro %}

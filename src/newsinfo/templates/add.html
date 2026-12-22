@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}手動登録{% endblock %}
+{% block body %}
+<h1>手動登録</h1>
+<div class="grid2">
+<div class="box">
+  <b>URL を登録</b>
+  <form method="post" action="/add/url">
+    <p><input type="url" name="url" class="wide" placeholder="https://..." required></p>
+    <p><label><input type="checkbox" name="nofetch" value="1"> 本文は取りに行かない（登録だけ）</label></p>
+    <p><button>登録</button></p>
+    <p class="muted">登録すると記事群にまとめ、テーマ・事案に振り分けます。購読記事の全文は Step 4 の Chrome 拡張から送る予定です。</p>
+  </form>
+</div>
+<div class="box">
+  <b>SNS の投稿を貼り付け</b>
+  <form method="post" action="/add/post">
+    <p>種類 <select name="platform">{% for p in platforms %}<option value="{{ p }}">{{ p }}</option>{% endfor %}</select></p>
+    <p>投稿者 <input type="text" name="author" required>　アカウント <input type="text" name="handle" placeholder="@xxx" size="12"></p>
+    <p>投稿の URL <input type="url" name="url" class="wide" placeholder="省略可"></p>
+    <p>投稿日時 <input type="text" name="posted_at" placeholder="2026-12-22T08:30+09:00（省略可）" size="30"></p>
+    <p><textarea name="body" rows="8" placeholder="投稿の本文" required></textarea></p>
+    <p><button>登録</button></p>
+  </form>
+</div>
+</div>
+{% endblock %}

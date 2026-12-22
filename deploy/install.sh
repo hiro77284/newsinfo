@@ -26,7 +26,7 @@ fi
 
 [ -x "$VENV/bin/python" ] || python3 -m venv "$VENV"
 "$VENV/bin/pip" install --upgrade pip
-"$VENV/bin/pip" install --upgrade "$APP_DIR"
+"$VENV/bin/pip" install --upgrade "$APP_DIR[web]"
 
 [ -f /etc/newsinfo/config.yaml ] || install -m 644 "$APP_DIR/config/config.example.yaml" /etc/newsinfo/config.yaml
 [ -f /etc/newsinfo/sources.yaml ] || install -m 644 "$APP_DIR/config/sources.example.yaml" /etc/newsinfo/sources.yaml
@@ -52,5 +52,8 @@ echo "     sudo -u newsinfo $VENV/bin/newsinfo -c /etc/newsinfo/config.yaml llm 
 echo "     sudo systemctl enable --now newsinfo-llm.timer"
 echo "  6) 日次まとめ: newsinfo.env に NEWSINFO_SLACK_WEBHOOK（とメール）→ test-notify → digest で中身を確認"
 echo "     sudo systemctl enable --now newsinfo-digest.timer"
+echo "  7) Web 画面: sudo systemctl enable --now newsinfo-web.service"
+echo "     PC から ssh -L 8766:127.0.0.1:8766 <サーバ> → ブラウザで http://localhost:8766/"
+echo "     （更新後は sudo systemctl restart newsinfo-web.service）"
 echo "sources.yaml / themes.yaml / watchlist.yaml は既存を上書きしません。リポジトリ側の台帳の変更は手で反映してください。"
 grep -q '^themes_file:' /etc/newsinfo/config.yaml || echo "（注意）/etc/newsinfo/config.yaml に themes_file がありません。既定では config.yaml と同じ場所の themes.yaml を読みます"
