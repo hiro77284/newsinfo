@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import html
+import re
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
@@ -37,3 +39,17 @@ def sha256(s: str | bytes) -> str:
     if isinstance(s, str):
         s = s.encode("utf-8")
     return hashlib.sha256(s).hexdigest()
+
+
+_ENTITY = re.compile(r"&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);")
+
+
+def unescape_all(s: str | None) -> str | None:
+    """HTML の文字参照を戻す。二重に符号化されたもの（&amp;#39; など。BBC のフィードで実例）も戻す."""
+    if not s:
+        return s
+    for _ in range(3):
+        if not _ENTITY.search(s):
+            break
+        s = html.unescape(s)
+    return s

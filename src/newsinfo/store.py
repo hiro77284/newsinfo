@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
-from .util import now_iso, sha256
+from .util import now_iso, sha256, unescape_all
 
 
 def get_article_id(conn: sqlite3.Connection, url: str) -> int | None:
@@ -16,6 +16,7 @@ def insert_article(conn: sqlite3.Connection, *, url: str, source_id: str | None,
                    author: str | None = None, lang: str | None = None, kind: str = "article",
                    feed_url: str | None = None, status: str = "pending") -> tuple[int, bool]:
     """記事を登録する。既にあれば (id, False) を返し、空欄だけ埋める."""
+    title = unescape_all(title)
     aid = get_article_id(conn, url)
     now = now_iso()
     if aid is not None:

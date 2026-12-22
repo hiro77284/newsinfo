@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
-from .util import parse_date
+from .util import parse_date, unescape_all
 
 
 @dataclass
@@ -53,7 +53,7 @@ def _text(el: ET.Element | None) -> str:
 def clean_html(s: str, limit: int = 2000) -> str:
     s = re.sub(r"<(script|style)\b.*?</\1>", " ", s, flags=re.S | re.I)
     s = re.sub(r"<[^>]+>", " ", s)
-    s = html.unescape(s)
+    s = unescape_all(s)
     s = re.sub(r"\s+", " ", s).strip()
     return s[:limit]
 
