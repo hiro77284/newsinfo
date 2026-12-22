@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% from "_macros.html" import story %}
+{% block title %}{{ c.name }}{% endblock %}
+{% block body %}
+{% set key = c.theme_key or c.id %}
+{% set ret = "/c/" ~ key ~ "?days=" ~ days ~ "&pending=" ~ pending %}
+<h1>{{ c.name }} <span class="muted">{{ "テーマ" if c.level == "theme" else "事案" }} {{ c.id }}{% if c.state == "closed" %}（終了）{% endif %}{% if c.kind == "reading" %}（読むだけ）{% endif %}</span></h1>
+{% if parent %}<p class="muted">テーマ: <a href="/c/{{ parent.theme_key or parent.id }}">{{ parent.name }}</a></p>{% endif %}
+<p class="muted">キーワード: {{ defn.keywords | join("、") }}{% if defn.exclude %}　除外: {{ defn.exclude | join("、") }}{% endif %}{% if defn.entities %}　注目対象: {{ defn.entities | join("、") }}{% endif %}</p>
+{% if children %}
+<p>配下の事案: {% for x in children %}<a href="/c/{{ x.id }}">{{ x.name }}</a>{% if x.state == "closed" %}<span class="muted">（終了）</span>{% endif %}{% if not loop.last %}、{% endif %}{% endfor %}</p>
+{% endif %}
+
+<div class="filters">
+  期間:
+  {% for d in DAYS_CHOICES %}<a href="/c/{{ key }}?days={{ d }}&pending={{ pending }}" {% if d == days %}class="cur"{% endif %}>{{ d }}日</a>{% endfor %}
+  　|　{% if pending %}<a href="/c/{{ key }}?days={{ days }}">確認待ちを隠す</a>{% else %}<a href="/c/{{ key }}?days={{ days }}&pending=1">確認待ちも出す（{{ np }}件）</a>{% endif %}
+  　|　記事群 {{ n }} 件
+</div>
+
+{% for day, rows in groups %}
+<h3>{{ day }}</h3>
+{% for r in rows %}{{ story(r, ret, c.id, c.kind) }}{% endfor %}
+{% else %}
+<p class="muted">この期間に記事群はありません。</p>
+{% endfor %}
+
+{% if c.level == "theme" %}
+<div class="box">
+  <b>このテーマの中に事案を作る</b>
+  <form method="post" action="/c/{{ key }}/new">
+    <p>名前 <input type="text" name="name" class="wide" placeholder="例: 対ロ制裁"></p>
+    <p>キーワード <input type="text" name="keywords" class="wide" placeholder="例: 制裁, sanctions（カンマか空白で区切る）"></p>
+    <p>除外する語 <input type="text" name="exclude" class="wide" placeholder="省略可"></p>
+    <p>さかのぼる日数 <input type="text" name="days" value="30" size="4"> <button>作る</button></p>
+    <p class="muted">テーマに付いた記事群の中から、キーワードで振り分けます。</p>
+  </form>
+</div>
+{% elif c.state != "closed" %}
+<form method="post" action="/c/{{ key }}/close" class="inline"><button class="sub">この事案を終える</button></form>
+{% endif %}
+{% endblock %}

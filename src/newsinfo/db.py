@@ -185,6 +185,15 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def open_db(path: Path) -> sqlite3.Connection:
+    """既に作られた DB を開くだけ（Web 画面のリクエストごとに使う。スキーマの確認・移行はしない）."""
+    conn = sqlite3.connect(Path(path), timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    conn.execute("PRAGMA busy_timeout=30000")
+    return conn
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
     """既存の DB に後から足した列を追加する."""
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}

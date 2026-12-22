@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% from "_macros.html" import story %}
+{% block title %}確認待ち{% endblock %}
+{% block body %}
+<h1>確認待ち{% if cur %}: {{ cur.name }}{% endif %} <span class="muted">{{ rows|length }} 件</span></h1>
+<div class="filters">
+  <a href="/review" {% if not cur %}class="cur"{% endif %}>すべて</a>
+  {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（{{ b.n }}）</a>{% endfor %}
+</div>
+{% set ret = "/review" ~ ("?case=" ~ (cur.theme_key or cur.id) if cur else "") %}
+{% set ns = namespace(last=None) %}
+{% for r in rows %}
+  {% if r.case_id != ns.last %}<h3>{{ r.cname }}</h3>{% set ns.last = r.case_id %}{% endif %}
+  {{ story(r, ret, r.case_id) }}
+  {% if not r.summary_ja and r.feed_summary %}<div class="muted">{{ r.feed_summary[:200] }}</div>{% endif %}
+{% else %}
+<p class="muted">確認待ちはありません。</p>
+{% endfor %}
+{% endblock %}

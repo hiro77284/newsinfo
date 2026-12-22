@@ -1,0 +1,345 @@
+"""Web 画面（構想書 10章）。CLI と同じ関数を通して、見る・承認／却下・事案を作る・手動で登録する.
+
+- FastAPI + Jinja2。JavaScript なし（フォームの送信だけ）。secinfo の Web 画面と同じ作り。
+- 既定はサーバ自身（127.0.0.1:8766）だけで待ち受け、SSH のポート転送で見る。
+  LAN に公開するときは環境変数 NEWSINFO_WEB_PASSWORD を設定すると Basic 認証がかかる。
+- DB はリクエストごとに開いて閉じる（収集・LLM のタイマーと同時に動いてよい）。
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from urllib.parse import urlencode, urlparse
+from zoneinfo import ZoneInfo
+
+from fastapi import FastAPI, Form, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.templating import Jinja2Templates
+
+from .config import Config
+from .db import connect, open_db
+from .llm import latest_extract
+from .manual import PLATFORMS, add_sns_post, add_url
+from .pipeline import tag_new_stories
+from .stories import assign_stories, split_article
+from .themes import assign_cases, create_case, decide, resolve_case
+
+TEMPLATES = Path(__file__).parent / "templates"
+STATE_JA = {"auto": "自動", "pending": "確認待ち", "accepted": "承認", "rejected": "却下"}
+MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み", "split": "分割"}
+STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
+             "failed": "取得失敗", "deleted": "削除済み"}
+DAYS_CHOICES = (1, 3, 7, 30, 90)
+
+
+def _since(days: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+
+
+def _words(s: str) -> list[str]:
+    """「制裁, sanctions　対ロ」→ [制裁, sanctions, 対ロ]（カンマ・読点・空白・改行で区切る）."""
+    return [w for w in re.split(r"[,、，\s]+", s or "") if w]
+
+
+def _safe_ret(ret: str, default: str) -> str:
+    return ret if ret.startswith("/") and not ret.startswith("//") else default
+
+
+def reassign(conn) -> None:
+    """記事の追加・分割のあと、記事群と振り分けをその場で更新する（collect の最後と同じ）."""
+    assign_stories(conn)
+    tag_new_stories(conn)
+    assign_cases(conn)
+
+
+def create_app(cfg: Config) -> FastAPI:
+    app = FastAPI(title="newsinfo", docs_url=None, redoc_url=None, openapi_url=None)
+    tpl = Jinja2Templates(directory=str(TEMPLATES))
+    tz = ZoneInfo(cfg.timezone)
+    password = os.environ.get("NEWSINFO_WEB_PASSWORD")
+    connect(cfg.db_path).close()   # 起動時に一度だけスキーマの確認・移行を行う
+
+    def fmt(ts: str | None, style: str = "md") -> str:
+        if not ts:
+            return "-"
+        d = datetime.fromisoformat(ts).astimezone(tz)
+        return d.strftime({"md": "%m/%d %H:%M", "date": "%Y-%m-%d", "full": "%Y-%m-%d %H:%M",
+                           "day": "%m/%d（%a）"}[style])
+
+    tpl.env.filters["dt"] = fmt
+    tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, DAYS_CHOICES=DAYS_CHOICES)
+
+    @contextmanager
+    def db():
+        conn = open_db(cfg.db_path)
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def render(request: Request, name: str, **ctx) -> HTMLResponse:
+        ctx.setdefault("msg", request.query_params.get("msg"))
+        return tpl.TemplateResponse(request, name, ctx)
+
+    def back(url: str, msg: str | None = None) -> RedirectResponse:
+        if msg:
+            url += ("&" if "?" in url else "?") + urlencode({"msg": msg})
+        return RedirectResponse(url, status_code=303)
+
+    def with_extract(conn, rows) -> list[dict]:
+        out = []
+        for r in rows:
+            d = dict(r)
+            ex = latest_extract(conn, r["id"]) or {}
+            d["summary_ja"] = ex.get("summary_ja")
+            out.append(d)
+        return out
+
+    # ---------- 認証と CSRF ----------
+    @app.middleware("http")
+    async def guard(request: Request, call_next):
+        if password:
+            auth = request.headers.get("authorization", "")
+            ok = False
+            if auth.startswith("Basic "):
+                try:
+                    _, _, pw = base64.b64decode(auth[6:]).decode().partition(":")
+                    ok = secrets.compare_digest(pw, password)
+                except Exception:  # noqa: BLE001
+                    ok = False
+            if not ok:
+                return Response("認証が必要です", status_code=401,
+                                headers={"WWW-Authenticate": 'Basic realm="newsinfo"'})
+        if request.method == "POST":  # 別サイトからのフォーム送信を拒否
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and urlparse(origin).netloc != request.headers.get("host"):
+                return PlainTextResponse("別のサイトからの送信は受け付けません", status_code=403)
+        return await call_next(request)
+
+    # ---------- ホーム ----------
+    @app.get("/", response_class=HTMLResponse)
+    def home(request: Request):
+        with db() as conn:
+            d1, d7 = _since(1), _since(7)
+            cases = conn.execute(
+                """SELECT c.*,
+                     (SELECT COUNT(*) FROM case_stories cs JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=c.id
+                        AND cs.state IN ('auto','accepted') AND s.first_published_at >= ?) AS n1,
+                     (SELECT COUNT(*) FROM case_stories cs JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=c.id
+                        AND cs.state IN ('auto','accepted') AND s.first_published_at >= ?) AS n7,
+                     (SELECT COUNT(*) FROM case_stories cs WHERE cs.case_id=c.id AND cs.state='pending') AS np
+                   FROM cases c WHERE c.enabled=1 AND c.state != 'closed'
+                   ORDER BY COALESCE(c.parent_id, c.id), c.level DESC, c.id""", (d1, d7)).fetchall()
+            top = conn.execute(
+                """SELECT s.*, a.url, src.name AS src,
+                     (SELECT GROUP_CONCAT(c.name, '・') FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                       WHERE cs.story_id=s.id AND cs.state IN ('auto','accepted') AND c.kind='event') AS cnames
+                   FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
+                   LEFT JOIN sources src ON src.id=a.source_id
+                   WHERE s.first_published_at >= ? AND EXISTS (SELECT 1 FROM case_stories cs JOIN cases c
+                     ON c.id=cs.case_id WHERE cs.story_id=s.id AND cs.state IN ('auto','accepted') AND c.kind='event')
+                   ORDER BY s.n_sources DESC, s.n_articles DESC, s.first_published_at DESC LIMIT 12""",
+                (d1,)).fetchall()
+            n_pending = conn.execute("SELECT COUNT(*) FROM case_stories WHERE state='pending'").fetchone()[0]
+            n_articles = conn.execute("SELECT COUNT(*) FROM articles WHERE first_seen_at >= ?", (d1,)).fetchone()[0]
+            failing = conn.execute("SELECT * FROM feeds WHERE enabled=1 AND fail_count >= 3").fetchall()
+            return render(request, "home.html", cases=cases, top=with_extract(conn, top), n_pending=n_pending,
+                          n_articles=n_articles, failing=failing)
+
+    # ---------- テーマ・事案 ----------
+    @app.get("/c/{ref}", response_class=HTMLResponse)
+    def case_page(request: Request, ref: str, days: int = 7, pending: int = 0):
+        with db() as conn:
+            c = resolve_case(conn, ref)
+            if not c:
+                return PlainTextResponse("テーマ・事案が見つかりません", status_code=404)
+            states = ("auto", "accepted", "pending") if pending else ("auto", "accepted")
+            rows = conn.execute(
+                f"""SELECT s.*, cs.state, cs.score, cs.reason, a.url, src.name AS src FROM case_stories cs
+                    JOIN stories s ON s.id=cs.story_id LEFT JOIN articles a ON a.id=s.lead_article_id
+                    LEFT JOIN sources src ON src.id=a.source_id
+                    WHERE cs.case_id=? AND cs.state IN ({','.join('?' * len(states))}) AND s.last_published_at >= ?
+                    ORDER BY s.first_published_at DESC LIMIT 500""", (c["id"], *states, _since(days))).fetchall()
+            groups: list[tuple[str, list[dict]]] = []
+            for r in with_extract(conn, rows):
+                day = fmt(r["first_published_at"], "day")
+                if not groups or groups[-1][0] != day:
+                    groups.append((day, []))
+                groups[-1][1].append(r)
+            children = conn.execute("SELECT * FROM cases WHERE parent_id=? AND enabled=1 ORDER BY state, id",
+                                    (c["id"],)).fetchall()
+            parent = conn.execute("SELECT * FROM cases WHERE id=?", (c["parent_id"],)).fetchone() if c["parent_id"] else None
+            np = conn.execute("SELECT COUNT(*) FROM case_stories WHERE case_id=? AND state='pending'",
+                              (c["id"],)).fetchone()[0]
+            return render(request, "case.html", c=c, defn=json.loads(c["definition"]), groups=groups, n=len(rows),
+                          days=days, pending=pending, children=children, parent=parent, np=np)
+
+    @app.post("/c/{ref}/new")
+    def case_new(ref: str, name: str = Form(""), keywords: str = Form(""), exclude: str = Form(""),
+                 days: int = Form(30)):
+        with db() as conn:
+            p = resolve_case(conn, ref)
+            if not p or p["level"] != "theme":
+                return back("/", "エラー: 事案はテーマのページから作ります")
+            if not name.strip():
+                return back(f"/c/{ref}", "エラー: 事案の名前を入れてください")
+            try:
+                cid = create_case(conn, name.strip(), _words(keywords), _words(exclude), p["id"])
+            except ValueError as e:
+                return back(f"/c/{ref}", f"エラー: {e}")
+            s = assign_cases(conn, case_ids=[cid], days=days)
+            return back(f"/c/{cid}?days={days}&pending=1",
+                        f"事案「{name.strip()}」を作りました（直近{days}日: 自動 {s.auto} / 確認待ち {s.pending}）")
+
+    @app.post("/c/{ref}/close")
+    def case_close(ref: str):
+        with db() as conn:
+            c = resolve_case(conn, ref)
+            if not c or c["level"] == "theme":
+                return back(f"/c/{ref}", "エラー: テーマは閉じられません（themes.yaml で enabled: false）")
+            conn.execute("UPDATE cases SET state='closed' WHERE id=?", (c["id"],))
+            conn.commit()
+            return back(f"/c/{c['parent_id']}" if c["parent_id"] else "/", f"事案「{c['name']}」を終了しました")
+
+    @app.post("/decide")
+    def decide_post(case_id: int = Form(...), story_id: int = Form(...), accept: int = Form(...),
+                    ret: str = Form("")):
+        with db() as conn:
+            c = conn.execute("SELECT name FROM cases WHERE id=?", (case_id,)).fetchone()
+            if not c:
+                return back("/", "エラー: テーマ・事案が見つかりません")
+            decide(conn, case_id, story_id, accept=bool(accept))
+        word = "付けました" if accept else "外しました"
+        return back(_safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{c['name']}」に{word}")
+
+    # ---------- 確認待ち ----------
+    @app.get("/review", response_class=HTMLResponse)
+    def review_page(request: Request, case: str = ""):
+        with db() as conn:
+            where, params = "", []
+            c = resolve_case(conn, case) if case else None
+            if c:
+                where, params = "AND cs.case_id=?", [c["id"]]
+            rows = conn.execute(
+                f"""SELECT s.*, cs.case_id, cs.state, cs.score, cs.reason, c.name AS cname, a.url, a.summary AS feed_summary,
+                      src.name AS src
+                    FROM case_stories cs JOIN cases c ON c.id=cs.case_id JOIN stories s ON s.id=cs.story_id
+                    LEFT JOIN articles a ON a.id=s.lead_article_id LEFT JOIN sources src ON src.id=a.source_id
+                    WHERE cs.state='pending' {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT 300""",
+                params).fetchall()
+            by_case = conn.execute("""SELECT c.id, c.theme_key, c.name, COUNT(*) AS n FROM case_stories cs
+                                      JOIN cases c ON c.id=cs.case_id WHERE cs.state='pending'
+                                      GROUP BY c.id ORDER BY c.id""").fetchall()
+            return render(request, "review.html", rows=with_extract(conn, rows), by_case=by_case, cur=c)
+
+    # ---------- 記事群 ----------
+    @app.get("/g/{sid}", response_class=HTMLResponse)
+    def group_page(request: Request, sid: int):
+        with db() as conn:
+            s = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
+            if not s:
+                return PlainTextResponse("記事群が見つかりません（ほかの記事群にまとめられた可能性があります）",
+                                         status_code=404)
+            links = conn.execute("""SELECT c.*, cs.state AS link_state, cs.score, cs.reason FROM case_stories cs
+                                    JOIN cases c ON c.id=cs.case_id WHERE cs.story_id=? ORDER BY c.id""",
+                                 (sid,)).fetchall()
+            linked = {r["id"] for r in links}
+            others = conn.execute("""SELECT * FROM cases WHERE enabled=1 AND state != 'closed'
+                                     ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
+            ents = conn.execute("""SELECT w.* FROM story_entities se JOIN watch_entities w ON w.id=se.entity_id
+                                   WHERE se.story_id=? ORDER BY w.type, w.id""", (sid,)).fetchall()
+            arts = conn.execute("""SELECT a.*, src.name AS src FROM articles a LEFT JOIN sources src ON src.id=a.source_id
+                                   WHERE a.story_id=? ORDER BY COALESCE(a.published_at, a.first_seen_at)""",
+                                (sid,)).fetchall()
+            return render(request, "group.html", s=s, links=links, others=[o for o in others if o["id"] not in linked],
+                          ents=ents, ex=latest_extract(conn, sid), arts=arts)
+
+    @app.post("/g/{sid}/split")
+    def group_split(sid: int, article_id: int = Form(...)):
+        with db() as conn:
+            try:
+                new = split_article(conn, article_id)
+            except ValueError as e:
+                return back(f"/g/{sid}", f"エラー: {e}")
+            tag_new_stories(conn)
+            assign_cases(conn)
+        return back(f"/g/{new}", f"記事 {article_id} を記事群 {sid} から外しました（以後、埋め込みでまとめ直しません）")
+
+    # ---------- 検索 ----------
+    @app.get("/search", response_class=HTMLResponse)
+    def search(request: Request, q: str = "", days: int = 30):
+        rows = []
+        with db() as conn:
+            if q.strip():
+                like = f"%{q.strip()}%"
+                rows = conn.execute(
+                    """SELECT s.*, a.url, src.name AS src FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
+                       LEFT JOIN sources src ON src.id=a.source_id
+                       WHERE s.last_published_at >= ? AND s.id IN (SELECT story_id FROM articles
+                             WHERE title LIKE ? OR summary LIKE ?)
+                       ORDER BY s.first_published_at DESC LIMIT 200""", (_since(days), like, like)).fetchall()
+            return render(request, "search.html", rows=with_extract(conn, rows), q=q, days=days)
+
+    # ---------- 手動登録 ----------
+    @app.get("/add", response_class=HTMLResponse)
+    def add_page(request: Request):
+        return render(request, "add.html", platforms=sorted(PLATFORMS))
+
+    @app.post("/add/url")
+    def add_url_post(url: str = Form(""), nofetch: int = Form(0)):
+        fetch = not nofetch
+        url = url.strip()
+        if not re.match(r"https?://", url):
+            return back("/add", "エラー: http:// か https:// で始まる URL を入れてください")
+        from .runner import make_client
+        client = make_client(cfg) if fetch else None
+        try:
+            with db() as conn:
+                aid, status = add_url(conn, cfg, url, client=client, fetch=bool(fetch))
+                reassign(conn)
+                sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
+        finally:
+            if client:
+                client.close()
+        dest = f"/g/{sid}" if sid else "/add"
+        return back(dest, f"記事 {aid} を登録しました（{STATUS_JA.get(status, status)}）")
+
+    @app.post("/add/post")
+    def add_post(platform: str = Form(...), author: str = Form(""), handle: str = Form(""), url: str = Form(""),
+                 posted_at: str = Form(""), body: str = Form("")):
+        if not author.strip() or not body.strip():
+            return back("/add", "エラー: 投稿者と本文を入れてください")
+        with db() as conn:
+            try:
+                aid, new = add_sns_post(conn, cfg, platform=platform, author_name=author.strip(), body=body,
+                                        handle=handle.strip() or None, url=url.strip() or None,
+                                        posted_at=posted_at.strip() or None)
+            except ValueError as e:
+                return back("/add", f"エラー: {e}")
+            reassign(conn)
+            sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
+        return back(f"/g/{sid}" if sid else "/add", f"投稿 {aid} を{'登録' if new else '更新'}しました")
+
+    # ---------- 取得状況 ----------
+    @app.get("/feeds", response_class=HTMLResponse)
+    def feeds(request: Request):
+        with db() as conn:
+            rows = conn.execute(
+                """SELECT f.*, s.name,
+                     (SELECT COUNT(*) FROM articles a WHERE a.feed_url=f.url AND a.first_seen_at >= ?) AS n1
+                   FROM feeds f JOIN sources s ON s.id=f.source_id ORDER BY f.enabled DESC, f.source_id, f.url""",
+                (_since(1),)).fetchall()
+            return render(request, "feeds.html", rows=rows)
+
+    return app
+
+
+def serve(cfg: Config, host: str, port: int) -> None:
+    import uvicorn
+    uvicorn.run(create_app(cfg), host=host, port=port, log_level="info", proxy_headers=False)

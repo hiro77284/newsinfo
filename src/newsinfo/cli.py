@@ -30,6 +30,24 @@ STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭
              "failed": "取得失敗", "deleted": "削除済み"}
 
 
+def run_web(cfg, host: str | None, port: int | None) -> int:
+    import os
+    try:
+        from .web import serve
+    except ImportError as e:
+        print(f"Web 画面に必要なパッケージがありません（{e.name}）。pip install 'newsinfo[web]' を実行してください",
+              file=sys.stderr)
+        return 1
+    web = cfg.web or {}
+    host = host or web.get("host") or "127.0.0.1"
+    port = port or int(web.get("port") or 8766)
+    if host not in ("127.0.0.1", "localhost", "::1") and not os.environ.get("NEWSINFO_WEB_PASSWORD"):
+        print("注意: サーバの外から接続できる設定ですが、NEWSINFO_WEB_PASSWORD が未設定のため認証がありません",
+              file=sys.stderr)
+    serve(cfg, host, port)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="newsinfo", description="一般ニュース事案の収集・整理ツール")
     p.add_argument("-c", "--config", help="設定ファイル（省略時は環境変数 NEWSINFO_CONFIG）")
@@ -133,6 +151,10 @@ def main(argv: list[str] | None = None) -> int:
     tn = sub.add_parser("test-notify", help="Slack・メールにテストメッセージを送って設定を確かめる")
     tn.add_argument("--no-mail", action="store_true")
 
+    wb = sub.add_parser("web", help="Web 画面を起動する（pip install 'newsinfo[web]' が必要）")
+    wb.add_argument("--host", help="待ち受けるアドレス（既定は config.yaml の web.host、なければ 127.0.0.1）")
+    wb.add_argument("--port", type=int, help="ポート（既定は web.port、なければ 8766）")
+
     args = p.parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -141,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     # 本文が取れなかったことは記事の状態（取得失敗）で分かるので、ここでは ERROR 以上だけ出す
     logging.getLogger("trafilatura").setLevel(logging.ERROR)
     cfg = load_config(args.config)
+    if args.cmd == "web":
+        return run_web(cfg, args.host, args.port)
     conn = connect(cfg.db_path)
     tz = ZoneInfo(cfg.timezone)
 

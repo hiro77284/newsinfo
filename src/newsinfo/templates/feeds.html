@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}取得状況{% endblock %}
+{% block body %}
+<h1>取得状況</h1>
+<table>
+  <tr><th>情報源</th><th>フィード</th><th class="num">24時間</th><th>最終成功</th><th>状態</th></tr>
+  {% for f in rows %}
+  <tr {% if not f.enabled %}class="muted"{% endif %}>
+    <td>{{ f.name }}</td>
+    <td>{{ f.label or "" }} <span class="muted">{{ f.url }}</span></td>
+    <td class="num">{{ f.n1 }}</td>
+    <td class="muted">{{ f.last_success | dt }}</td>
+    <td>{% if not f.enabled %}無効{% elif f.last_error %}<span class="bad">失敗 {{ f.fail_count }} 回</span> <span class="muted">{{ f.last_error[:80] }}</span>{% elif f.last_success %}OK{% else %}未取得{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endblock %}

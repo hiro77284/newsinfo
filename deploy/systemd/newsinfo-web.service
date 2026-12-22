@@ -1,0 +1,22 @@
+# newsinfo の Web 画面（常駐）。待ち受け先は /etc/newsinfo/config.yaml の web: で設定（既定 127.0.0.1:8766）
+[Unit]
+Description=newsinfo web UI
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=newsinfo
+Group=newsinfo
+EnvironmentFile=/etc/newsinfo/newsinfo.env
+ExecStart=/envs/newsinfo/bin/newsinfo -c /etc/newsinfo/config.yaml web
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/newsinfo
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

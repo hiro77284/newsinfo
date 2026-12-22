@@ -32,3 +32,9 @@ llm:
 # 日次まとめ（newsinfo digest --send）。送り先は newsinfo.env の環境変数で設定する。
 notify:
   failure_alert_after: 3   # 取得失敗がこの回数続いた情報源を日次まとめに載せる
+
+# Web 画面（newsinfo web、newsinfo-web.service）。既定はサーバ自身だけで待ち受け、SSH のポート転送で見る。
+# LAN から直接見るときは host: 0.0.0.0 にし、newsinfo.env に NEWSINFO_WEB_PASSWORD を設定する（Basic 認証）。
+web:
+  host: 127.0.0.1
+  port: 8766               # secinfo の Web 画面は 8765

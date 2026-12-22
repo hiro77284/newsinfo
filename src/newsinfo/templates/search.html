@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_macros.html" import story %}
+{% block title %}検索{% endblock %}
+{% block body %}
+<h1>検索</h1>
+<form method="get" action="/search" class="filters">
+  <input type="text" name="q" value="{{ q }}" class="wide" placeholder="見出し・説明文に含まれる語">
+  <select name="days">{% for d in DAYS_CHOICES %}<option value="{{ d }}" {% if d == days %}selected{% endif %}>{{ d }}日</option>{% endfor %}</select>
+  <button>検索</button>
+</form>
+{% if q %}<p class="muted">{{ rows|length }} 件（テーマに付いていない記事群も含む）</p>{% endif %}
+{% for r in rows %}{{ story(r, "/search") }}{% endfor %}
+{% endblock %}

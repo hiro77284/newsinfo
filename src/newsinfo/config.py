@@ -29,6 +29,7 @@ class Config:
     http: dict = field(default_factory=dict)
     llm: dict = field(default_factory=dict)
     notify: dict = field(default_factory=dict)
+    web: dict = field(default_factory=dict)
 
     @property
     def db_path(self) -> Path:
@@ -67,4 +68,5 @@ def load_config(path: str | os.PathLike | None) -> Config:
     d.http = raw.get("http") or {}
     d.llm = raw.get("llm") or {}
     d.notify = raw.get("notify") or {}
+    d.web = raw.get("web") or {}
     return d
