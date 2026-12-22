@@ -103,3 +103,19 @@ def test_password(cfg, conn, monkeypatch):
     c = TestClient(create_app(cfg))
     assert c.get("/").status_code == 401
     assert c.get("/", auth=("user", "pw")).status_code == 200
+
+
+def test_themes_sync_backfills(cfg, conn, tmp_path):
+    from newsinfo.cli import main
+    sync_sources(conn, load_sources(cfg.sources_file))
+    art(conn, "https://bbc.com/news/eu", "EU agrees sanctions on Russia", BODY_EN)
+    assign_stories(conn)
+    th = tmp_path / "themes.yaml"
+    th.write_text("themes:\n  - id: eu\n    name: EU\n    keywords: {any: [EU, European Union]}\n", encoding="utf-8")
+    cy = tmp_path / "config.yaml"
+    cy.write_text(f"data_dir: {cfg.data_dir}\nsources_file: {cfg.sources_file}\nthemes_file: {th}\n"
+                  f"watchlist_file: {tmp_path / 'none.yaml'}\n", encoding="utf-8")
+    assert main(["-c", str(cy), "themes", "sync"]) == 0
+    n = conn.execute("""SELECT COUNT(*) FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                        WHERE c.theme_key='eu' AND cs.state='auto'""").fetchone()[0]
+    assert n == 1

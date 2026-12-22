@@ -319,8 +319,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "themes":
         if args.action == "sync":
             changed = sync_th()
-            print(f"テーマ台帳を反映しました（定義の変わったテーマ {len(changed)} 件。"
-                  "振り分け直しは次の collect か newsinfo assign で行います）")
+            msg = f"テーマ台帳を反映しました（新設・定義の変わったテーマ {len(changed)} 件）"
+            if changed:
+                # 指紋はもう更新済みなので、ここで振り分け直さないと次の assign では気づけない
+                s = assign_cases(conn, case_ids=changed, days=30)
+                msg += f"。直近30日を振り分け直しました: 自動 {s.auto} / 確認待ち {s.pending}"
+            print(msg)
             return 0
         return list_cases(conn, local, themes_only=True)
 
@@ -406,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         if st.skipped_reason:
             print(st.skipped_reason)
             return 0
-        print(f"埋め込み {st.embedded}件　抽出 {st.extracted}件（失敗 {st.errors}）　日英などでまとめた記事群 {st.merged}件　"
+        print(f"埋め込み {st.embedded}件　分野判定 {st.classified}件　抽出 {st.extracted}件（失敗 {st.errors}）　日英などでまとめた記事群 {st.merged}件　"
               f"振り分け: 自動 {st.assigned_auto} / 確認待ち {st.assigned_pending}")
         return 0
 

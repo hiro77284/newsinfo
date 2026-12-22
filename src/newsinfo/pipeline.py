@@ -1,16 +1,17 @@
 """LLM を使う処理のまとめ役（newsinfo llm、タイマーで1時間おき）.
 
 1. 埋め込み（全記事群、未作成のもの）
-2. 抽出（テーマ・事案に付いた記事群の代表記事）→ 注目対象の名寄せ
-3. 埋め込みと注目対象による記事群のまとめ（日英をまたぐ同じ記事群）
-4. 抽出した記事群を振り分け直す（注目対象の点数が加わる）
+2. 分野の判定（直近7日の全記事群、見出しと冒頭だけ）→ categories: を書いたテーマに振り分け
+3. 抽出（テーマ・事案に付いた記事群の代表記事）→ 注目対象の名寄せ
+4. 埋め込みと注目対象による記事群のまとめ（日英をまたぐ同じ記事群）
+5. 抽出した記事群を振り分け直す（注目対象の点数が加わる）
 """
 from __future__ import annotations
 
 import logging
 import sqlite3
 
-from .llm import LlmConfig, LlmStats, OllamaClient, latest_extract, run_embeddings, run_extracts
+from .llm import LlmConfig, LlmStats, OllamaClient, latest_extract, run_classify, run_embeddings, run_extracts
 from .stories import merge_by_embedding
 from .themes import assign_cases
 from .watchlist import Matcher, tag_story
@@ -52,6 +53,13 @@ def run_llm(conn: sqlite3.Connection, lc: LlmConfig | None, client: OllamaClient
         elif lc.embed_model:
             log.warning("埋め込みモデル %s がないため、日英をまたぐ記事群のまとめは行いません（ollama pull %s）",
                         lc.embed_model, lc.embed_model)
+        classified = run_classify(conn, client, lc, st)
+        if classified:
+            # 分野が分かった記事群を振り分け直し、新しくテーマに付いたものを今回の抽出の対象にする
+            conn.execute(f"UPDATE stories SET matched_at=NULL WHERE id IN ({','.join('?' * len(classified))})",
+                         classified)
+            conn.commit()
+            assign_cases(conn, story_ids=classified)
         done = run_extracts(conn, client, lc, limit or lc.max_items, st)
         m = Matcher.from_db(conn)
         for sid in done:

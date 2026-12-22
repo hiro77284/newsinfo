@@ -9,6 +9,12 @@
 #   sources    指定した情報源の記事だけを対象にする（省略時はすべて）
 #   threshold  auto（自動で付ける点数、既定 5）/ review（確認待ちにする点数、既定 2）
 #   entities   注目対象台帳（watchlist.yaml）の id。記事群に出てくれば 1つ 2点（4点まで）
+#   feeds      "情報源id:ラベル"（sources.yaml の feeds の label）か URL。このフィードの記事は自動で付ける
+#   categories LLM の分野判定。当たれば自動で付ける。使える分野:
+#              国際政治、国内政治、経済・企業、安全保障・軍事、社会・事件、科学・技術、
+#              教育・文化、環境・災害、健康・医療、スポーツ・芸能、その他
+#   keywords.any・feeds・categories・entities のどれか1つは必要。
+#   「国際政治」のようにキーワードを並べきれない広いテーマは feeds と categories で作る（下の例）。
 #
 # 点数: 見出しに出たキーワード 1語 3点、本文に出た回数 1回 1点（1語 3点まで）。
 # entities の点は、LLM の抽出と見出しから名寄せした注目対象で数える（newsinfo llm の後に効く）。
@@ -70,3 +76,11 @@ themes:
     keywords:
       any: [PowerPoint, パワポ, パワーポイント, スライド, プレゼン, 資料作成]
     threshold: {auto: 3, review: 1}   # タグで集めた記事なのでゆるめ
+
+  # 広いテーマの例（キーワードなし）。使うときは先頭の # を外す
+  # - id: world-politics
+  #   name: 国際政治
+  #   feeds: ["nhk:国際", "bbc:World"]
+  #   categories: [国際政治]
+  #   keywords:
+  #     exclude: [サッカー, 野球, World Cup]

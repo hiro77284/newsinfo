@@ -59,6 +59,10 @@ def ollama(calls=None):
             return httpx.Response(200, json={"embeddings": vecs})
         if path == "/api/chat":
             assert body["format"]["type"] == "object" and body["think"] is False
+            if "categories" in body["format"]["properties"]:   # 分野の判定
+                text = body["messages"][1]["content"]
+                cats = ["国際政治"] if ("sanction" in text or "制裁" in text) else ["社会・事件"]
+                return httpx.Response(200, json={"message": {"content": json.dumps({"categories": cats})}})
             res = {"summary_ja": "EU が対ロシア制裁の第20弾で合意した。", "people": [],
                    "organizations": ["European Commission", "Kremlin Watch"], "places": ["Russia"],
                    "events": [{"date": "2026-12-12", "text": "制裁で合意"}],
@@ -168,7 +172,7 @@ def test_broken_json_is_recorded_and_skipped(conn, cfg, tmp_path):
         return httpx.Response(200, json={"message": {"content": "{broken"}})
     c = LlmConfig(url="http://ollama.test:11434", embed_model=None)
     st = run_llm(conn, c, OllamaClient(c, transport=httpx.MockTransport(handler)))
-    assert st.extracted == 0 and st.errors == 1
+    assert st.extracted == 0 and st.errors == 2      # 分野判定と抽出の両方
     err = conn.execute("SELECT error FROM llm_results WHERE task='extract'").fetchone()[0]
     assert err
     # 失敗は1日おくまで再試行しない
@@ -187,3 +191,53 @@ def test_title_entities_unescaped(conn, cfg):
     conn.execute("UPDATE articles SET title=? WHERE id=?", ("Ukrainians in &#39;tormented city&#39;", aid))
     _migrate(conn)          # 既存の DB に残った見出しを直す
     assert conn.execute("SELECT title FROM articles WHERE id=?", (aid,)).fetchone()[0] == "Ukrainians in 'tormented city'"
+
+
+def test_feed_and_category_themes(conn, cfg, tmp_path):
+    """広いテーマ: フィードの分類（feeds:）と LLM の分野判定（categories:）で、キーワードなしに振り分ける."""
+    from newsinfo.themes import load_themes
+    sync_sources(conn, load_sources(cfg.sources_file))
+    th = tmp_path / "themes.yaml"
+    th.write_text("""themes:
+  - id: world
+    name: 国際政治
+    feeds: ["bbc:World"]
+    categories: [国際政治]
+    keywords: {exclude: [Fukuoka]}
+""", encoding="utf-8")
+    sync_themes(conn, load_themes(th))
+    world = art(conn, "https://bbc.com/news/world-1", "Leaders meet in Geneva", BODY_EN)
+    conn.execute("UPDATE articles SET feed_url=? WHERE id=?", ("https://feeds.bbci.co.uk/news/world/rss.xml", world))
+    fuk = art(conn, "https://bbc.com/news/world-2", "Fukuoka prosecutors", BODY_OTHER)
+    conn.execute("UPDATE articles SET feed_url=? WHERE id=?", ("https://feeds.bbci.co.uk/news/world/rss.xml", fuk))
+    ja = art(conn, "https://example-wire.com/eu", "EU、対ロ制裁第20弾で合意", BODY_EU, source="wire")
+    conn.commit()
+    assign_stories(conn)
+    assign_cases(conn)
+    wid = conn.execute("SELECT id FROM cases WHERE theme_key='world'").fetchone()[0]
+
+    def state(aid):
+        r = conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?",
+                         (wid, story_of(conn, aid))).fetchone()
+        return r[0] if r else None
+    assert state(world) == "auto"          # BBC World フィードの記事
+    assert state(fuk) is None              # 除外語が見出しにある
+    assert state(ja) is None               # まだ分野を判定していない
+
+    c = LlmConfig(url="http://ollama.test:11434", embed_model=None)
+    st = run_llm(conn, c, OllamaClient(c, transport=ollama()))
+    assert st.classified == 3
+    assert state(ja) == "auto"             # LLM が「国際政治」と判定
+    assert st.extracted >= 2               # 新しく付いた記事群も今回の抽出の対象
+
+
+def test_theme_needs_some_condition(tmp_path):
+    import pytest
+    from newsinfo.themes import load_themes
+    p = tmp_path / "t.yaml"
+    p.write_text("themes:\n  - id: x\n    name: X\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="どれかが必要"):
+        load_themes(p)
+    p.write_text("themes:\n  - id: x\n    name: X\n    categories: [政治]\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="使えない分野"):
+        load_themes(p)
