@@ -6,7 +6,7 @@
 {% set ret = "/c/" ~ key ~ "?days=" ~ days ~ "&pending=" ~ pending %}
 <h1>{{ c.name }} <span class="muted">{{ "テーマ" if c.level == "theme" else "事案" }} {{ c.id }}{% if c.state == "closed" %}（終了）{% endif %}{% if c.kind == "reading" %}（読むだけ）{% endif %}</span></h1>
 {% if parent %}<p class="muted">テーマ: <a href="/c/{{ parent.theme_key or parent.id }}">{{ parent.name }}</a></p>{% endif %}
-<p class="muted">キーワード: {{ defn.keywords | join("、") }}{% if defn.exclude %}　除外: {{ defn.exclude | join("、") }}{% endif %}{% if defn.entities %}　注目対象: {{ defn.entities | join("、") }}{% endif %}</p>
+<p class="muted">{% if defn.keywords %}キーワード: {{ defn.keywords | join("、") }}{% endif %}{% if defn.feeds %}　フィード: {{ defn.feeds | join("、") }}{% endif %}{% if defn.categories %}　分野: {{ defn.categories | join("、") }}{% endif %}{% if defn.exclude %}　除外: {{ defn.exclude | join("、") }}{% endif %}{% if defn.entities %}　注目対象: {{ defn.entities | join("、") }}{% endif %}</p>
 {% if children %}
 <p>配下の事案: {% for x in children %}<a href="/c/{{ x.id }}">{{ x.name }}</a>{% if x.state == "closed" %}<span class="muted">（終了）</span>{% endif %}{% if not loop.last %}、{% endif %}{% endfor %}</p>
 {% endif %}

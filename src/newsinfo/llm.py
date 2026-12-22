@@ -24,6 +24,23 @@ from .util import now_iso
 log = logging.getLogger(__name__)
 PROMPT_VERSION = "v1"
 
+# 分野（広いテーマを categories: で指定するときに使う）。変えるときは CLASSIFY_VERSION を上げる
+CATEGORIES = ["国際政治", "国内政治", "経済・企業", "安全保障・軍事", "社会・事件", "科学・技術",
+              "教育・文化", "環境・災害", "健康・医療", "スポーツ・芸能", "その他"]
+CLASSIFY_VERSION = "c1"
+CLASSIFY_SCHEMA = {
+    "type": "object",
+    "properties": {"categories": {"type": "array", "items": {"type": "string", "enum": CATEGORIES},
+                                  "maxItems": 2}},
+    "required": ["categories"],
+}
+CLASSIFY_SYSTEM = (
+    "報道記事の見出しと冒頭を読み、分野を JSON で返してください。categories は次の中から1つ、"
+    "主題が2つにまたがるときだけ2つ: " + "、".join(CATEGORIES) + "。"
+    "国際政治は外交・他国の政治・国際機関・紛争の交渉など。他国の戦闘そのものは安全保障・軍事。"
+)
+CLASSIFY_INPUT_CHARS = 600
+
 EXTRACT_SCHEMA = {
     "type": "object",
     "properties": {
@@ -68,6 +85,7 @@ class LlmConfig:
     timeout: float = 180.0
     max_items: int = 100        # 1回あたりの抽出の上限（溢れた分は次回）
     max_embeds: int = 500       # 1回あたりの埋め込みの上限
+    max_classify: int = 300     # 1回あたりの分野判定の上限（見出しと冒頭だけなので軽い）
 
     @classmethod
     def from_config(cls, cfg) -> "LlmConfig | None":
@@ -79,7 +97,7 @@ class LlmConfig:
                    embed_model=c.get("embed_model", "bge-m3") or None,
                    num_ctx=int(c.get("num_ctx", 8192)), max_input_chars=int(c.get("max_input_chars", 5000)),
                    timeout=float(c.get("timeout", 180)), max_items=int(c.get("max_items", 100)),
-                   max_embeds=int(c.get("max_embeds", 500)))
+                   max_embeds=int(c.get("max_embeds", 500)), max_classify=int(c.get("max_classify", 300)))
 
 
 class OllamaClient:
@@ -130,6 +148,7 @@ def unpack(b: bytes) -> list[float]:
 @dataclass
 class LlmStats:
     extracted: int = 0
+    classified: int = 0
     embedded: int = 0
     errors: int = 0
     merged: int = 0
@@ -161,12 +180,16 @@ def pending_extracts(conn: sqlite3.Connection, model: str, limit: int) -> list[i
 
 
 def save_result(conn, story_id: int, task: str, model: str, result: dict | None, error: str | None) -> None:
+    _save(conn, story_id, task, model, PROMPT_VERSION, result, error)
+
+
+def _save(conn, story_id: int, task: str, model: str, version: str, result: dict | None, error: str | None) -> None:
     conn.execute(
         """INSERT INTO llm_results (story_id, task, model, prompt_version, result, error, created_at)
            VALUES (?,?,?,?,?,?,?)
            ON CONFLICT(story_id, task, model, prompt_version) DO UPDATE SET result=excluded.result,
              error=excluded.error, created_at=excluded.created_at""",
-        (story_id, task, model, PROMPT_VERSION,
+        (story_id, task, model, version,
          json.dumps(result, ensure_ascii=False) if result is not None else None, error, now_iso()))
 
 
@@ -174,6 +197,45 @@ def latest_extract(conn: sqlite3.Connection, story_id: int) -> dict | None:
     r = conn.execute("""SELECT result FROM llm_results WHERE story_id=? AND task='extract' AND result IS NOT NULL
                         ORDER BY created_at DESC LIMIT 1""", (story_id,)).fetchone()
     return json.loads(r["result"]) if r else None
+
+
+def story_categories(conn: sqlite3.Connection, story_id: int) -> set[str]:
+    r = conn.execute("""SELECT result FROM llm_results WHERE story_id=? AND task='classify' AND result IS NOT NULL
+                        ORDER BY created_at DESC LIMIT 1""", (story_id,)).fetchone()
+    return set(json.loads(r["result"]).get("categories") or []) if r else set()
+
+
+def pending_classify(conn: sqlite3.Connection, model: str, limit: int, days: int = 7) -> list[int]:
+    """分野をまだ判定していない記事群（直近 days 日、新しい順）."""
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    retry = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    return [r["id"] for r in conn.execute(
+        """SELECT s.id FROM stories s WHERE s.last_published_at >= ?
+             AND NOT EXISTS (SELECT 1 FROM llm_results r WHERE r.story_id=s.id AND r.task='classify'
+                             AND r.model=? AND r.prompt_version=? AND (r.result IS NOT NULL OR r.created_at > ?))
+           ORDER BY s.first_published_at DESC LIMIT ?""", (since, model, CLASSIFY_VERSION, retry, limit))]
+
+
+def run_classify(conn: sqlite3.Connection, client: OllamaClient, lc: LlmConfig, stats: LlmStats) -> list[int]:
+    """分野を判定し、判定した記事群の id を返す（このあと振り分け直す）."""
+    done = []
+    for sid in pending_classify(conn, lc.model, lc.max_classify):
+        title, body = story_text(conn, sid, limit=CLASSIFY_INPUT_CHARS)
+        try:
+            res = client.chat_json(CLASSIFY_SYSTEM, f"見出し: {title}\n冒頭:\n{body}", CLASSIFY_SCHEMA)
+            cats = [c for c in res.get("categories") or [] if c in CATEGORIES][:2]
+            _save(conn, sid, "classify", lc.model, CLASSIFY_VERSION, {"categories": cats}, None)
+            stats.classified += 1
+            done.append(sid)
+        except httpx.TransportError as e:
+            stats.errors += 1
+            log.warning("Ollama との接続が切れました（次回に回します）: %s", e)
+            break
+        except Exception as e:  # noqa: BLE001
+            _save(conn, sid, "classify", lc.model, CLASSIFY_VERSION, None, str(e)[:500])
+            stats.errors += 1
+        conn.commit()
+    return done
 
 
 def run_embeddings(conn: sqlite3.Connection, client: OllamaClient, limit: int, stats: LlmStats,

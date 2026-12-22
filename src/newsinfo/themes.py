@@ -44,13 +44,16 @@ class ThemeDef:
     exclude: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)   # 指定した情報源の記事群だけを対象にする
     entities: list[str] = field(default_factory=list)  # 注目対象台帳の id
+    feeds: list[str] = field(default_factory=list)     # "情報源id:ラベル" か URL。このフィードの記事は自動で付ける
+    categories: list[str] = field(default_factory=list)  # LLM の分野判定（llm.CATEGORIES）。当たれば自動で付ける
     auto: float = DEFAULT_AUTO
     review: float = DEFAULT_REVIEW
     enabled: bool = True
 
     def definition(self) -> dict:
         return {"keywords": self.keywords, "exclude": self.exclude, "sources": self.sources,
-                "entities": self.entities, "auto": self.auto, "review": self.review}
+                "entities": self.entities, "feeds": self.feeds, "categories": self.categories,
+                "auto": self.auto, "review": self.review}
 
 
 def load_themes(path: Path) -> list[ThemeDef]:
@@ -71,13 +74,21 @@ def load_themes(path: Path) -> list[ThemeDef]:
         if isinstance(kw, list):
             kw = {"any": kw}
         words = [str(w) for w in (kw.get("any") or [])]
-        if not words:
-            raise ValueError(f"{key}: keywords.any が空です")
+        feeds = [str(f) for f in (t.get("feeds") or [])]
+        cats = [str(c) for c in (t.get("categories") or [])]
+        ents = [str(e) for e in (t.get("entities") or [])]
+        if not (words or feeds or cats or ents):
+            raise ValueError(f"{key}: keywords.any・feeds・categories・entities のどれかが必要です")
+        from .llm import CATEGORIES
+        bad = [c for c in cats if c not in CATEGORIES]
+        if bad:
+            raise ValueError(f"{key}: categories に使えない分野があります: {', '.join(bad)}"
+                             f"（使える分野: {'、'.join(CATEGORIES)}）")
         th = t.get("threshold") or {}
         out.append(ThemeDef(
             key=key, name=t.get("name") or key, kind=kind, keywords=words,
             exclude=[str(w) for w in (kw.get("exclude") or [])], sources=list(t.get("sources") or []),
-            entities=[str(e) for e in (t.get("entities") or [])],
+            entities=ents, feeds=feeds, categories=cats,
             auto=float(th.get("auto", DEFAULT_AUTO)), review=float(th.get("review", DEFAULT_REVIEW)),
             enabled=bool(t.get("enabled", True))))
     return out
@@ -136,10 +147,18 @@ class Score:
     hits: list[str]
 
 
-def score_text(defn: dict, title: str, body: str, entities: set[str] | None = None) -> Score:
+def score_text(defn: dict, title: str, body: str, entities: set[str] | None = None,
+               feeds: set[str] | None = None, categories: set[str] | None = None) -> Score:
+    """feeds は記事群の記事が来たフィード（"情報源id:ラベル" と URL の両方）、categories は LLM の分野判定."""
     t, b = _norm(title), _norm(body)
     total = 0.0
     hits = []
+    # フィード・分野が当たれば、それだけで自動の点数に届く（除外語は下で効く）
+    whole = [f"フィード:{f}" for f in defn.get("feeds") or [] if feeds and f in feeds]
+    whole += [f"分野:{c}" for c in defn.get("categories") or [] if categories and c in categories]
+    if whole:
+        total += float(defn.get("auto", DEFAULT_AUTO))
+        hits += whole
     ent_hits = [e for e in defn.get("entities") or [] if entities and e in entities]
     if ent_hits:
         total += min(ENTITY_WEIGHT * len(ent_hits), ENTITY_CAP)
@@ -203,6 +222,14 @@ def assign_cases(conn: sqlite3.Connection, story_ids: list[int] | None = None,
         title, body = story_text(conn, sid)
         srcs = {r["source_id"] for r in conn.execute("SELECT DISTINCT source_id FROM articles WHERE story_id=?", (sid,))}
         ents = {r["entity_id"] for r in conn.execute("SELECT entity_id FROM story_entities WHERE story_id=?", (sid,))}
+        feeds: set[str] = set()
+        for r in conn.execute("""SELECT f.url, f.source_id, f.label FROM feeds f
+                                 WHERE f.url IN (SELECT feed_url FROM articles WHERE story_id=?)""", (sid,)):
+            feeds.add(r["url"])
+            if r["label"]:
+                feeds.add(f"{r['source_id']}:{r['label']}")
+        from .llm import story_categories
+        cats = story_categories(conn, sid)
         for c in cases:
             defn = json.loads(c["definition"])
             if defn.get("sources") and not (srcs & set(defn["sources"])):
@@ -213,7 +240,7 @@ def assign_cases(conn: sqlite3.Connection, story_ids: list[int] | None = None,
                                     AND state IN ('auto','accepted')""", (c["parent_id"], sid)).fetchone()
                 if not p:
                     continue
-            sc = score_text(defn, title, body, ents)
+            sc = score_text(defn, title, body, ents, feeds, cats)
             prev = conn.execute("SELECT state FROM case_stories WHERE case_id=? AND story_id=?",
                                 (c["id"], sid)).fetchone()
             if prev and prev["state"] in ("accepted", "rejected"):
