@@ -31,7 +31,7 @@ from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, sugge
 from .manual import PLATFORMS, add_sns_post, add_url
 from .pipeline import tag_new_stories
 from .stories import assign_stories, split_article
-from .themes import DuplicateCase, assign_cases, create_case, decide, resolve_case, update_case
+from .themes import DuplicateCase, assign_cases, close_case, create_case, decide, reopen_case, resolve_case, update_case
 
 log = logging.getLogger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
@@ -297,9 +297,21 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) ->
             c = resolve_case(conn, ref)
             if not c or c["level"] == "theme":
                 return back(f"/c/{ref}", "エラー: テーマは閉じられません（themes.yaml で enabled: false）")
-            conn.execute("UPDATE cases SET state='closed' WHERE id=?", (c["id"],))
-            conn.commit()
-            return back(f"/c/{c['parent_id']}" if c["parent_id"] else "/", f"事案「{c['name']}」を終了しました")
+            close_case(conn, c["id"])
+            return back(f"/c/{c['id']}", f"事案「{c['name']}」を終えました。「再開する」で戻せます")
+
+    @app.post("/c/{ref}/reopen")
+    def case_reopen(ref: str):
+        with db() as conn:
+            c = resolve_case(conn, ref)
+            if not c:
+                return back("/", "エラー: 事案が見つかりません")
+            try:
+                s, days = reopen_case(conn, c["id"])
+            except ValueError as e:
+                return back(f"/c/{ref}", f"エラー: {e}")
+            return back(f"/c/{c['id']}?days=30&pending=1",
+                        f"事案「{c['name']}」を再開しました（直近{days}日から新しく付いたもの: 自動 {s.auto} / 確認待ち {s.pending}）")
 
     @app.post("/decide")
     def decide_post(case_id: int = Form(...), story_id: int = Form(...), accept: int = Form(...),

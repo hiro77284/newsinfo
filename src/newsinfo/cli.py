@@ -17,7 +17,8 @@ from .runner import CollectStats, DomainThrottle, collect_feeds, fetch_bodies, m
 from .sources import load_sources, sync_sources
 from .store import latest_version
 from .stories import assign_stories
-from .themes import assign_cases, create_case, decide, load_themes, resolve_case, sync_themes
+from .themes import (assign_cases, close_case, create_case, decide, load_themes, reopen_case, resolve_case,
+                     sync_themes)
 from .views import list_cases, review, show_story, view_case
 from . import notify
 from .digest import build_digest
@@ -122,6 +123,8 @@ def main(argv: list[str] | None = None) -> int:
     csub.add_parser("list", help="テーマ・事案の一覧")
     cc = csub.add_parser("close", help="事案を終了する（振り分けの対象から外す）")
     cc.add_argument("ref")
+    cr = csub.add_parser("reopen", help="終了した事案を再開し、終えていた間の記事群も振り分ける")
+    cr.add_argument("ref")
     for name, hlp in (("add", "記事群をテーマ・事案に付ける"), ("remove", "記事群をテーマ・事案から外す")):
         x = csub.add_parser(name, help=hlp)
         x.add_argument("ref")
@@ -371,9 +374,16 @@ def main(argv: list[str] | None = None) -> int:
             if c["level"] == "theme":
                 print("テーマは閉じられません（themes.yaml で enabled: false にしてください）", file=sys.stderr)
                 return 1
-            conn.execute("UPDATE cases SET state='closed' WHERE id=?", (c["id"],))
-            conn.commit()
+            close_case(conn, c["id"])
             print(f"事案 {c['id']} を終了しました")
+            return 0
+        if args.case_cmd == "reopen":
+            try:
+                s, days = reopen_case(conn, c["id"])
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                return 1
+            print(f"事案 {c['id']}「{c['name']}」を再開しました（直近{days}日: 自動 {s.auto} / 確認待ち {s.pending}）")
             return 0
         for sid in args.story:
             decide(conn, c["id"], sid, accept=(args.case_cmd == "add"))
