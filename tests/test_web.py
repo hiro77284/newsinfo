@@ -2,6 +2,7 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 from html import unescape
 
 import httpx
@@ -251,3 +252,63 @@ def test_same_case_is_not_created_twice(web, conn):
     c.post(res[0].headers["location"].split("?")[0] + "/close")
     c.post("/c/eu/new", data=data)
     assert n() == 3
+
+
+def test_close_confirm_and_reopen(web, conn):
+    c, ids = web
+    c.post("/c/eu/new", data={"name": "対ロ制裁", "keywords": "sanctions"})
+    cid = conn.execute("SELECT id FROM cases WHERE name='対ロ制裁'").fetchone()[0]
+    en = story_of(conn, ids["eu"])
+
+    def n():
+        return conn.execute("SELECT COUNT(*) FROM case_stories WHERE case_id=?", (cid,)).fetchone()[0]
+    assert "「対ロ制裁」を終えますか？" in c.get(f"/c/{cid}").text and "再開する" not in c.get(f"/c/{cid}").text
+    r = c.post(f"/c/{cid}/close")
+    assert "再開する" in r.text and "終えますか" not in r.text
+
+    # 終えていた60日の間に出た記事群も、再開したときに付く
+    past = (datetime.now(timezone.utc) - timedelta(days=50)).isoformat()
+    conn.execute("DELETE FROM case_stories WHERE case_id=?", (cid,))
+    conn.execute("UPDATE stories SET last_published_at=? WHERE id=?", (past, en))
+    conn.execute("UPDATE cases SET updated_at=? WHERE id=?",
+                 ((datetime.now(timezone.utc) - timedelta(days=60)).isoformat(), cid))
+    conn.commit()
+    assert n() == 0
+    # 同じ名前の事案が動いている間は再開しない
+    c.post("/c/eu/new", data={"name": "対ロ制裁", "keywords": "禁輸"})
+    dup = conn.execute("SELECT MAX(id) FROM cases").fetchone()[0]
+    assert "再開できません" in c.post(f"/c/{cid}/reopen").text
+    c.post(f"/c/{dup}/close")
+    assert "再開しました" in c.post(f"/c/{cid}/reopen").text
+    assert conn.execute("SELECT state FROM cases WHERE id=?", (cid,)).fetchone()[0] == "active" and n() == 1
+    # 動いている事案・テーマは再開の対象外
+    assert "エラー" in c.post(f"/c/{cid}/reopen").text and "エラー" in c.post("/c/eu/reopen").text
+
+
+def test_delete_case(web, conn):
+    c, ids = web
+
+    def new(name):
+        c.post("/c/eu/new", data={"name": name, "keywords": "制裁"})
+        return conn.execute("SELECT id FROM cases WHERE name=?", (name,)).fetchone()[0]
+
+    def count(table, where):
+        return conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]
+    keep, cid = new("残す"), new("消す")
+    html = c.get(f"/c/{cid}").text
+    assert "記事群 1 件）を削除しますか" in html and "削除しますか" not in c.get("/c/eu").text
+    token = field(html, "created_at")
+    # 古い画面（番号が使い回された場合）とテーマは消さない
+    c.post(f"/c/{cid}/delete", data={"created_at": "2020-01-01T00:00:00+00:00"})
+    assert count("cases", f"id={cid}") == 1
+    theme = conn.execute("SELECT created_at FROM cases WHERE theme_key='eu'").fetchone()[0]
+    c.post("/c/eu/delete", data={"created_at": theme})
+    assert count("cases", "theme_key='eu'") == 1
+    # 消えるのは、その事案と結び付きだけ。終了した事案も消せる
+    n_stories = count("stories", "1")
+    c.post(f"/c/{cid}/close")
+    r = c.post(f"/c/{cid}/delete", data={"created_at": token})
+    assert r.status_code == 200 and "「消す」を削除しました" in r.text and r.url.path == "/c/eu"
+    assert count("cases", f"id={cid}") == count("case_stories", f"case_id={cid}") == 0
+    assert count("stories", "1") == n_stories and count("case_stories", f"case_id={keep}") == 1
+    assert "見つかりません" in c.post(f"/c/{cid}/delete", data={"created_at": token}).text

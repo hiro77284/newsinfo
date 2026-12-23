@@ -15,7 +15,13 @@
 <h1>{{ c.name }} <span class="muted">{{ "テーマ" if c.level == "theme" else "事案" }} {{ c.id }}{% if c.state == "closed" %}（終了）{% endif %}{% if c.kind == "reading" %}（読むだけ）{% endif %}</span></h1>
 {% if parent %}<p class="muted">テーマ: <a href="/c/{{ parent.theme_key or parent.id }}">{{ parent.name }}</a></p>{% endif %}
 <p class="muted">{% if defn.keywords %}キーワード: {{ defn.keywords | join("、") }}{% endif %}{% if defn.feeds %}　フィード: {{ defn.feeds | join("、") }}{% endif %}{% if defn.categories %}　分野: {{ defn.categories | join("、") }}{% endif %}{% if defn.exclude %}　除外: {{ defn.exclude | join("、") }}{% endif %}{% if defn.entities %}　注目対象: {{ defn.entities | join("、") }}{% endif %}</p>
-{% if c.level == "case" and c.state != "closed" %}
+{% if c.level == "case" and c.state == "closed" %}
+<div class="box">
+  この事案は終了しています。新しい記事群は振り分けられません。
+  <form method="post" action="/c/{{ key }}/reopen" class="inline"><button>再開する</button></form>
+  <span class="muted">再開すると、終えていた間の記事群も振り分けます。</span>
+</div>
+{% elif c.level == "case" %}
 <details class="box" id="form" {% if form %}open{% endif %}>
   <summary>キーワードを変える</summary>
   {{ form_message() }}
@@ -56,6 +62,17 @@
   </form>
 </div>
 {% elif c.state != "closed" %}
-<form method="post" action="/c/{{ key }}/close" class="inline"><button class="sub">この事案を終える</button></form>
+<details class="box">
+  <summary>この事案を終える</summary>
+  <p>「{{ c.name }}」を終えますか？ 新しい記事群が振り分けられなくなり、ホームの一覧に出なくなります。付いている記事群は残り、あとで再開できます。</p>
+  <form method="post" action="/c/{{ key }}/close"><button class="no">終える</button></form>
+</details>
+{% endif %}
+{% if c.level == "case" %}
+<details class="box">
+  <summary>この事案を削除する</summary>
+  <p>「{{ c.name }}」（事案 {{ c.id }}、記事群 {{ total }} 件）を削除しますか？ <b>元に戻せません。</b>キーワードと、承認・却下の記録も消えます。記事群そのものは消えず、テーマや検索から読めます。</p>
+  <form method="post" action="/c/{{ key }}/delete"><input type="hidden" name="created_at" value="{{ c.created_at }}"><button class="no">削除する</button></form>
+</details>
 {% endif %}
 {% endblock %}

@@ -294,6 +294,13 @@ class DuplicateCase(ValueError):
         self.same = same    # キーワードと除外する語も同じ（ボタンの二度押しなど）
 
 
+def _same_name(conn: sqlite3.Connection, name: str, parent_id: int | None) -> sqlite3.Row | None:
+    """同じテーマにある、同じ名前の（終了していない）事案."""
+    rows = conn.execute("""SELECT id, name, definition FROM cases WHERE level='case' AND parent_id IS ?
+                           AND state != 'closed' ORDER BY id""", (parent_id,)).fetchall()
+    return next((r for r in rows if _norm(r["name"]) == _norm(name)), None)
+
+
 def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclude: list[str] | None = None,
                 parent_id: int | None = None, auto: float = DEFAULT_AUTO, review: float = DEFAULT_REVIEW) -> int:
     """事案を作る（キーワードで振り分け）。parent_id はテーマの id。同じテーマに同名の事案があれば DuplicateCase."""
@@ -308,12 +315,11 @@ def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclud
     # 確認と登録の間に、二度押しの2つ目の要求が割り込まないようにする
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
-    for r in conn.execute("""SELECT id, name, definition FROM cases WHERE level='case' AND parent_id IS ?
-                             AND state != 'closed' ORDER BY id""", (parent_id,)).fetchall():
-        if _norm(r["name"]) == _norm(name):
-            conn.rollback()
-            old = json.loads(r["definition"])
-            raise DuplicateCase(r["name"], r["id"], all((old.get(k) or []) == defn[k] for k in ("keywords", "exclude")))
+    r = _same_name(conn, name, parent_id)
+    if r:
+        conn.rollback()
+        old = json.loads(r["definition"])
+        raise DuplicateCase(r["name"], r["id"], all((old.get(k) or []) == defn[k] for k in ("keywords", "exclude")))
     cur = conn.execute(
         """INSERT INTO cases (level, name, kind, parent_id, definition, fingerprint, created_at, updated_at)
            VALUES ('case',?,'event',?,?,?,?,?)""",
@@ -352,6 +358,45 @@ def update_case(conn: sqlite3.Connection, case_id: int, keywords: list[str], exc
                       AND cs.state IN ('auto','accepted')) WHERE id=?""", (case_id,))
     conn.commit()
     return st
+
+
+def close_case(conn: sqlite3.Connection, case_id: int) -> None:
+    """事案を終える（振り分けの対象から外す）。付いている記事群は残す."""
+    conn.execute("UPDATE cases SET state='closed', updated_at=? WHERE id=? AND level='case' AND state != 'closed'",
+                 (now_iso(), case_id))
+    conn.commit()
+
+
+def reopen_case(conn: sqlite3.Connection, case_id: int) -> tuple[AssignStats, int]:
+    """終えた事案を再開し、終えていた間の記事群も振り分ける（最低でも直近30日）。(結果, さかのぼった日数) を返す."""
+    c = conn.execute("SELECT * FROM cases WHERE id=? AND level='case'", (case_id,)).fetchone()
+    if not c or c["state"] != "closed":
+        raise ValueError("再開できるのは、終了した事案だけです")
+    r = _same_name(conn, c["name"], c["parent_id"])
+    if r:
+        raise ValueError(f"同じ名前の事案「{r['name']}」（番号 {r['id']}）があるため再開できません。先にそちらを終えてください")
+    away = datetime.now(timezone.utc) - datetime.fromisoformat(c["updated_at"])
+    days = max(30, away.days + 1)
+    conn.execute("UPDATE cases SET state='active', updated_at=? WHERE id=?", (now_iso(), case_id))
+    conn.commit()
+    return assign_cases(conn, case_ids=[case_id], days=days), days
+
+
+def delete_case(conn: sqlite3.Connection, case_id: int, created_at: str) -> None:
+    """事案と、記事群との結び付き（承認・却下の記録を含む）を消す。記事・記事群は残る。元に戻せない.
+
+    created_at は確認画面に出した事案のもの。番号は削除後に使い回されるので、古い画面から別の事案を消さないよう照合する。
+    """
+    c = conn.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
+    if not c or c["level"] != "case":
+        raise ValueError("削除できるのは事案だけです（テーマは themes.yaml で変えます）")
+    if c["created_at"] != created_at:
+        raise ValueError("画面が古くなっています。内容を確かめて、もう一度削除してください")
+    if conn.execute("SELECT 1 FROM cases WHERE parent_id=?", (case_id,)).fetchone():
+        raise ValueError("配下に事案があるため削除できません")
+    conn.execute("DELETE FROM case_stories WHERE case_id=?", (case_id,))
+    conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
+    conn.commit()
 
 
 def resolve_case(conn: sqlite3.Connection, ref: str) -> sqlite3.Row | None:
