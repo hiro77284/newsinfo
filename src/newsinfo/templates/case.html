@@ -68,4 +68,11 @@
   <form method="post" action="/c/{{ key }}/close"><button class="no">終える</button></form>
 </details>
 {% endif %}
+{% if c.level == "case" %}
+<details class="box">
+  <summary>この事案を削除する</summary>
+  <p>「{{ c.name }}」（事案 {{ c.id }}、記事群 {{ total }} 件）を削除しますか？ <b>元に戻せません。</b>キーワードと、承認・却下の記録も消えます。記事群そのものは消えず、テーマや検索から読めます。</p>
+  <form method="post" action="/c/{{ key }}/delete"><input type="hidden" name="created_at" value="{{ c.created_at }}"><button class="no">削除する</button></form>
+</details>
+{% endif %}
 {% endblock %}

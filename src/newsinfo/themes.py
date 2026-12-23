@@ -382,6 +382,23 @@ def reopen_case(conn: sqlite3.Connection, case_id: int) -> tuple[AssignStats, in
     return assign_cases(conn, case_ids=[case_id], days=days), days
 
 
+def delete_case(conn: sqlite3.Connection, case_id: int, created_at: str) -> None:
+    """事案と、記事群との結び付き（承認・却下の記録を含む）を消す。記事・記事群は残る。元に戻せない.
+
+    created_at は確認画面に出した事案のもの。番号は削除後に使い回されるので、古い画面から別の事案を消さないよう照合する。
+    """
+    c = conn.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
+    if not c or c["level"] != "case":
+        raise ValueError("削除できるのは事案だけです（テーマは themes.yaml で変えます）")
+    if c["created_at"] != created_at:
+        raise ValueError("画面が古くなっています。内容を確かめて、もう一度削除してください")
+    if conn.execute("SELECT 1 FROM cases WHERE parent_id=?", (case_id,)).fetchone():
+        raise ValueError("配下に事案があるため削除できません")
+    conn.execute("DELETE FROM case_stories WHERE case_id=?", (case_id,))
+    conn.execute("DELETE FROM cases WHERE id=?", (case_id,))
+    conn.commit()
+
+
 def resolve_case(conn: sqlite3.Connection, ref: str) -> sqlite3.Row | None:
     """数字なら id、それ以外はテーマの id（themes.yaml）で探す."""
     if ref.isdigit():
