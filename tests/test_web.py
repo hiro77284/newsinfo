@@ -1,4 +1,9 @@
 """Web 画面: 表示・承認／却下・事案の作成・分割・手動登録."""
+import json
+import re
+from html import unescape
+
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -7,7 +12,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from newsinfo.sources import load_sources, sync_sources  # noqa: E402
 from newsinfo.stories import assign_stories  # noqa: E402
 from newsinfo.themes import ThemeDef, assign_cases, sync_themes  # noqa: E402
-from newsinfo.web import create_app  # noqa: E402
+from newsinfo.web import _words, create_app  # noqa: E402
 
 from test_step2 import BODY_EU, BODY_OTHER, art, story_of  # noqa: E402
 from test_step3 import BODY_EN  # noqa: E402
@@ -122,3 +127,104 @@ def test_themes_sync_backfills(cfg, conn, tmp_path):
     n = conn.execute("""SELECT COUNT(*) FROM case_stories cs JOIN cases c ON c.id=cs.case_id
                         WHERE c.theme_key='eu' AND cs.state='auto'""").fetchone()[0]
     assert n == 1
+
+
+# ---- 英語キーワードの候補と、事案のキーワードの変更 ----
+
+def ollama(cfg, answer, seen=None):
+    """Ollama の代わりに answer（キーワードの配列・例外・生の文字列）を返す Web 画面."""
+    cfg.llm = {"url": "http://ollama"}
+
+    def handler(req):
+        if seen is not None:
+            seen.append(json.loads(req.content)["messages"][1]["content"])
+        if isinstance(answer, Exception):
+            raise answer
+        content = answer if isinstance(answer, str) else json.dumps({"keywords": answer})
+        return httpx.Response(200, json={"message": {"content": content}})
+    return TestClient(create_app(cfg, llm_transport=httpx.MockTransport(handler)))
+
+
+def field(html: str, name: str) -> str:
+    return unescape(re.search(rf'name="{name}"[^>]*value="([^"]*)"', html).group(1))
+
+
+def test_words():
+    assert _words("制裁, Russia sanctions　対ロ") == ["制裁", "Russia sanctions", "対ロ"]
+    assert _words("制裁 sanctions、制裁\n禁輸") == ["制裁", "sanctions", "禁輸"]
+    assert _words("石破 茂, EU", keep=["石破 茂"]) == ["石破 茂", "EU"]
+    assert _words("Viktor Orbán") == ["Viktor Orbán"]
+    assert _words(" , ") == []
+
+
+def test_suggest_fills_form_without_saving(web, cfg, conn):
+    seen = []
+    c = ollama(cfg, ["sanctions", "Russia  sanctions", "Sanctions", "対ロ制裁", "European Union", "a, b"], seen)
+    before = conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0]
+    r = c.post("/c/eu/suggest", data={"name": "対ロ制裁", "keywords": "制裁", "exclude": "北朝鮮", "days": 14})
+    assert r.status_code == 200
+    # 重複・日本語・親テーマのキーワード・カンマ入りは除く
+    assert field(r.text, "keywords") == "制裁, sanctions, Russia sanctions"
+    assert (field(r.text, "name"), field(r.text, "exclude"), field(r.text, "days")) == ("対ロ制裁", "北朝鮮", "14")
+    assert "対ロ制裁" in seen[0] and "制裁" in seen[0] and "EU" in seen[0]
+    assert conn.execute("SELECT COUNT(*) FROM cases").fetchone()[0] == before
+    # 出した候補をそのまま送ると、語句が崩れずに登録される
+    c.post("/c/eu/new", data={"name": "対ロ制裁", "keywords": field(r.text, "keywords"), "days": 30})
+    d = json.loads(conn.execute("SELECT definition FROM cases WHERE name='対ロ制裁'").fetchone()[0])
+    assert d["keywords"] == ["制裁", "sanctions", "Russia sanctions"]
+
+
+@pytest.mark.parametrize("answer", [httpx.ConnectError("down"), httpx.ReadTimeout("slow"), "{こわれた", "[]", '"x"'])
+def test_suggest_failure_keeps_input(web, cfg, answer):
+    r = ollama(cfg, answer).post("/c/eu/suggest", data={"name": "対ロ制裁", "keywords": "制裁, 禁輸"})
+    assert r.status_code == 200 and "エラー" in r.text
+    assert field(r.text, "name") == "対ロ制裁" and field(r.text, "keywords") == "制裁, 禁輸"
+
+
+def test_suggest_needs_llm_and_input(web, cfg):
+    c, _ = web
+    assert "英語の候補を出す" not in c.get("/c/eu").text      # LLM が未設定ならボタンを出さない
+    c = ollama(cfg, ["x"])
+    assert "英語の候補を出す" in c.get("/c/eu").text
+    assert "日本語のキーワードを入れてください" in c.post("/c/eu/suggest", data={"name": " "}).text
+
+
+def test_new_case_error_keeps_input(web):
+    c, _ = web
+    r = c.post("/c/eu/new", data={"name": "", "keywords": "制裁, sanctions"})
+    assert "名前を入れてください" in r.text and field(r.text, "keywords") == "制裁, sanctions"
+
+
+def test_edit_case_keywords(web, cfg, conn):
+    c, ids = web
+    en, ja = story_of(conn, ids["eu"]), story_of(conn, ids["ja"])
+    c.post("/c/eu/new", data={"name": "対ロ制裁", "keywords": "制裁"})
+    cid = conn.execute("SELECT id FROM cases WHERE name='対ロ制裁'").fetchone()[0]
+
+    def states():
+        return {r[0]: r[1] for r in conn.execute("SELECT story_id, state FROM case_stories WHERE case_id=?", (cid,))}
+    assert set(states()) == {ja}
+
+    r = ollama(cfg, ["sanctions"]).post(f"/c/{cid}/suggest", data={"keywords": "制裁"})
+    assert field(r.text, "keywords") == "制裁, sanctions" and "<details class=\"box\" id=\"form\" open>" in r.text
+    r = c.post(f"/c/{cid}/edit", data={"keywords": "制裁, sanctions", "days": 30}, follow_redirects=False)
+    assert r.status_code == 303 and set(states()) == {en, ja}
+
+    # 期間より古い記事群も、外したキーワードだけで付いていたものは外れる。承認したものは残る
+    old = "2025-06-01T00:00:00+00:00"
+    conn.execute("UPDATE stories SET last_published_at=? WHERE id IN (?,?)", (old, en, ja))
+    conn.commit()
+    c.post("/decide", data={"case_id": cid, "story_id": en, "accept": 1})
+    c.post(f"/c/{cid}/edit", data={"keywords": "禁輸", "days": 1})
+    assert states() == {en: "accepted"}
+    assert conn.execute("SELECT last_story_at FROM cases WHERE id=?", (cid,)).fetchone()[0] == old
+
+    # 空・テーマ・終了した事案は変えられない
+    assert "1つ以上" in c.post(f"/c/{cid}/edit", data={"keywords": " "}).text
+    before = conn.execute("SELECT definition FROM cases WHERE theme_key='eu'").fetchone()[0]
+    c.post("/c/eu/edit", data={"keywords": "x"})
+    assert conn.execute("SELECT definition FROM cases WHERE theme_key='eu'").fetchone()[0] == before
+    c.post(f"/c/{cid}/close")
+    assert "キーワードを変える" not in c.get(f"/c/{cid}").text
+    c.post(f"/c/{cid}/edit", data={"keywords": "x"})
+    assert json.loads(conn.execute("SELECT definition FROM cases WHERE id=?", (cid,)).fetchone()[0])["keywords"] == ["禁輸"]

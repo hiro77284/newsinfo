@@ -10,9 +10,11 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import struct
 import time
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -74,6 +76,22 @@ EXTRACT_SYSTEM = (
     "該当するものがなければ空配列。"
 )
 
+KEYWORDS_SCHEMA = {
+    "type": "object",
+    "properties": {"keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 6}},
+    "required": ["keywords"],
+}
+KEYWORDS_SYSTEM = (
+    "日本語で書かれたニュースの事案の名前とキーワードを読み、同じ事案を報じる英語の記事を探すための英語のキーワードを"
+    "JSON で返してください。keywords は適切な順に3〜6個。"
+    "BBC やロイターの見出し・本文に実際に出てくる言い方にすること。1個は1〜3語の短い語句で、文にしない。"
+    "記事の中の文字列とそのまま照合するので、複数形など記事でよく使う形で書く（例: 制裁 → sanctions）。"
+    "人名・組織名・地名は英語の報道での一般的なつづりにする。"
+    "government、meeting、economy のように、それだけでは無関係な記事にも当たる広い語は入れない。"
+    "英字で書き、日本語・ローマ字読み・説明は入れない。"
+)
+SUGGEST_TIMEOUT = 60.0      # 画面で待つので、定期処理（LlmConfig.timeout）より短くする
+
 
 @dataclass
 class LlmConfig:
@@ -131,6 +149,33 @@ class OllamaClient:
 
     def close(self):
         self.client.close()
+
+
+def suggest_keywords(client: OllamaClient, name: str, keywords: list[str], theme: str = "",
+                     known: list[str] | None = None) -> list[str]:
+    """事案の名前と日本語のキーワードから、英語のキーワードの候補を出す（人が見て直す前提。保存はしない）.
+
+    known（親テーマのキーワードなど）と、入力済みのキーワードは候補から除く。
+    """
+    def norm(w: str) -> str:
+        return unicodedata.normalize("NFKC", w).lower().strip()
+
+    lines = [f"テーマ: {theme}"] if theme else []
+    lines += [f"事案の名前: {name}"] if name else []
+    lines += [f"キーワード: {'、'.join(keywords)}"] if keywords else []
+    res = client.chat_json(KEYWORDS_SYSTEM, "\n".join(lines), KEYWORDS_SCHEMA)
+    seen = {norm(w) for w in [*keywords, *(known or [])]}
+    out = []
+    for w in res.get("keywords") or []:
+        w = re.sub(r"\s+", " ", unicodedata.normalize("NFKC", str(w)).replace("’", "'")).strip(" .\"'")
+        # 英数字の語句だけ（日本語混じり・カンマ入り・文のように長いものは捨てる）
+        if not re.fullmatch(r"[A-Za-z0-9À-ɏ][A-Za-z0-9À-ɏ .&'\-]*", w) or not re.search(r"[A-Za-z]{2}", w):
+            continue
+        if len(w.split()) > 5 or norm(w) in seen:
+            continue
+        seen.add(norm(w))
+        out.append(w)
+    return out[:6]
 
 
 # ---- 埋め込みの保存形式（float32 の配列） ----

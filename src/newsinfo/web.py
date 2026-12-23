@@ -1,4 +1,4 @@
-"""Web 画面（構想書 10章）。CLI と同じ関数を通して、見る・承認／却下・事案を作る・手動で登録する.
+"""Web 画面（構想書 10章）。CLI と同じ関数を通して、見る・承認／却下・事案を作る（キーワードを変える）・手動で登録する.
 
 - FastAPI + Jinja2。JavaScript なし（フォームの送信だけ）。secinfo の Web 画面と同じ作り。
 - 既定はサーバ自身（127.0.0.1:8766）だけで待ち受け、SSH のポート転送で見る。
@@ -9,27 +9,31 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
 import secrets
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from .config import Config
 from .db import connect, open_db
-from .llm import latest_extract
+from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords
 from .manual import PLATFORMS, add_sns_post, add_url
 from .pipeline import tag_new_stories
 from .stories import assign_stories, split_article
-from .themes import assign_cases, create_case, decide, resolve_case
+from .themes import assign_cases, create_case, decide, resolve_case, update_case
 
+log = logging.getLogger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
 FAVICON = Path(__file__).parent / "static" / "favicon.svg"
 STATE_JA = {"auto": "自動", "pending": "確認待ち", "accepted": "承認", "rejected": "却下"}
@@ -37,15 +41,28 @@ MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し�
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
 DAYS_CHOICES = (1, 3, 7, 30, 90)
+JAPANESE = re.compile(r"[\u3005-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")   # かな・カナ・漢字
 
 
 def _since(days: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
 
-def _words(s: str) -> list[str]:
-    """「制裁, sanctions　対ロ」→ [制裁, sanctions, 対ロ]（カンマ・読点・空白・改行で区切る）."""
-    return [w for w in re.split(r"[,、，\s]+", s or "") if w]
+def _words(s: str, keep: list[str] | None = None) -> list[str]:
+    """「制裁, Russia sanctions　対ロ」→ [制裁, Russia sanctions, 対ロ].
+
+    カンマ・読点・全角空白・改行で区切る。半角空白は、英語だけの語句では区切りにせず（Russia sanctions で1語）、
+    日本語が混じるときだけ区切りにする（制裁 対ロ で2語）。keep にある語（登録済みのもの）はそのまま残す。
+    """
+    out: list[str] = []
+    for part in re.split(r"[,、，\u3000\r\n\t]+", s or ""):
+        part = re.sub(r" +", " ", part).strip()
+        if not part:
+            continue
+        for w in [part] if not JAPANESE.search(part) or part in (keep or []) else part.split(" "):
+            if w not in out:
+                out.append(w)
+    return out
 
 
 def _safe_ret(ret: str, default: str) -> str:
@@ -59,11 +76,13 @@ def reassign(conn) -> None:
     assign_cases(conn)
 
 
-def create_app(cfg: Config) -> FastAPI:
+def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) -> FastAPI:
+    """llm_transport はテスト用（Ollama の代わりに応答する）."""
     app = FastAPI(title="newsinfo", docs_url=None, redoc_url=None, openapi_url=None)
     tpl = Jinja2Templates(directory=str(TEMPLATES))
     tz = ZoneInfo(cfg.timezone)
     password = os.environ.get("NEWSINFO_WEB_PASSWORD")
+    llm_cfg = LlmConfig.from_config(cfg)
     connect(cfg.db_path).close()   # 起動時に一度だけスキーマの確認・移行を行う
 
     def fmt(ts: str | None, style: str = "md") -> str:
@@ -161,8 +180,9 @@ def create_app(cfg: Config) -> FastAPI:
                           n_articles=n_articles, failing=failing)
 
     # ---------- テーマ・事案 ----------
-    @app.get("/c/{ref}", response_class=HTMLResponse)
-    def case_page(request: Request, ref: str, days: int = 7, pending: int = 0):
+    def case_view(request: Request, ref: str, days: int = 7, pending: int = 0, form: dict | None = None,
+                  form_msg: str | None = None):
+        """form・form_msg は、入力途中のフォーム（事案を作る・キーワードを変える）を出し直すときに渡す."""
         with db() as conn:
             c = resolve_case(conn, ref)
             if not c:
@@ -186,21 +206,85 @@ def create_app(cfg: Config) -> FastAPI:
             np = conn.execute("SELECT COUNT(*) FROM case_stories WHERE case_id=? AND state='pending'",
                               (c["id"],)).fetchone()[0]
             return render(request, "case.html", c=c, defn=json.loads(c["definition"]), groups=groups, n=len(rows),
-                          days=days, pending=pending, children=children, parent=parent, np=np)
+                          days=days, pending=pending, children=children, parent=parent, np=np,
+                          form=form, form_msg=form_msg, can_suggest=llm_cfg is not None)
+
+    @app.get("/c/{ref}", response_class=HTMLResponse)
+    def case_page(request: Request, ref: str, days: int = 7, pending: int = 0):
+        return case_view(request, ref, days, pending)
+
+    @app.post("/c/{ref}/suggest", response_class=HTMLResponse)
+    def case_suggest(request: Request, ref: str, name: str = Form(""), keywords: str = Form(""),
+                     exclude: str = Form(""), days: int = Form(30)):
+        """英語のキーワードの候補を欄に足して、フォームを出し直す（登録・変更はしない）."""
+        with db() as conn:
+            c = resolve_case(conn, ref)
+            if not c:
+                return PlainTextResponse("テーマ・事案が見つかりません", status_code=404)
+            theme = c if c["level"] == "theme" else conn.execute(
+                "SELECT * FROM cases WHERE id=?", (c["parent_id"],)).fetchone()
+        old = json.loads(c["definition"]).get("keywords") or [] if c["level"] == "case" else []
+        words = _words(keywords, keep=old)
+        name = name.strip() if c["level"] == "theme" else c["name"]
+        form = {"name": name, "keywords": keywords, "exclude": exclude, "days": days}
+
+        def again(msg: str):
+            return case_view(request, ref, form=form, form_msg=msg)
+
+        if not llm_cfg:
+            return again("エラー: LLM が未設定です（config.yaml の llm.url か環境変数 OLLAMA_URL）")
+        if not name and not words:
+            return again("エラー: 事案の名前か日本語のキーワードを入れてください")
+        client = OllamaClient(replace(llm_cfg, timeout=min(llm_cfg.timeout, SUGGEST_TIMEOUT)), transport=llm_transport)
+        try:
+            # 親テーマのキーワードは、テーマに付いた記事群のほとんどに当たるので候補にしない
+            found = suggest_keywords(client, name, words, theme["name"] if theme else "",
+                                     json.loads(theme["definition"]).get("keywords") if theme else None)
+        except httpx.TimeoutException:
+            return again("エラー: Ollama の応答が時間内に返りませんでした。ほかの処理中かもしれないので、少し待ってもう一度押してください")
+        except httpx.HTTPError as e:
+            log.warning("英語キーワードの候補を出せませんでした: %s", e)
+            return again(f"エラー: Ollama から候補を受け取れませんでした（{e}）")
+        except (ValueError, AttributeError, TypeError) as e:   # JSON として読めない応答
+            log.warning("英語キーワードの候補を読めませんでした: %s", e)
+            return again("エラー: 候補をうまく作れませんでした。もう一度押してください")
+        if not found:
+            return again("新しい英語の候補はありませんでした")
+        form["keywords"] = ", ".join(words + found)
+        button = "作る" if c["level"] == "theme" else "変更する"
+        return again(f"英語の候補を{len(found)}個足しました: {', '.join(found)}。要らないものを消してから「{button}」を押してください")
+
+    @app.post("/c/{ref}/edit")
+    def case_edit(request: Request, ref: str, keywords: str = Form(""), exclude: str = Form(""),
+                  days: int = Form(30)):
+        with db() as conn:
+            c = resolve_case(conn, ref)
+            if not c:
+                return back("/", "エラー: 事案が見つかりません")
+            defn = json.loads(c["definition"])
+            try:
+                s = update_case(conn, c["id"], _words(keywords, keep=defn.get("keywords")),
+                                _words(exclude, keep=defn.get("exclude")), days)
+            except ValueError as e:
+                return case_view(request, ref, form={"keywords": keywords, "exclude": exclude, "days": days},
+                                 form_msg=f"エラー: {e}")
+            return back(f"/c/{c['id']}?days={days}&pending=1",
+                        f"キーワードを変えて振り分け直しました（新しく付いたもの: 自動 {s.auto} / 確認待ち {s.pending}）")
 
     @app.post("/c/{ref}/new")
-    def case_new(ref: str, name: str = Form(""), keywords: str = Form(""), exclude: str = Form(""),
+    def case_new(request: Request, ref: str, name: str = Form(""), keywords: str = Form(""), exclude: str = Form(""),
                  days: int = Form(30)):
         with db() as conn:
             p = resolve_case(conn, ref)
             if not p or p["level"] != "theme":
                 return back("/", "エラー: 事案はテーマのページから作ります")
+            form = {"name": name, "keywords": keywords, "exclude": exclude, "days": days}
             if not name.strip():
-                return back(f"/c/{ref}", "エラー: 事案の名前を入れてください")
+                return case_view(request, ref, form=form, form_msg="エラー: 事案の名前を入れてください")
             try:
                 cid = create_case(conn, name.strip(), _words(keywords), _words(exclude), p["id"])
             except ValueError as e:
-                return back(f"/c/{ref}", f"エラー: {e}")
+                return case_view(request, ref, form=form, form_msg=f"エラー: {e}")
             s = assign_cases(conn, case_ids=[cid], days=days)
             return back(f"/c/{cid}?days={days}&pending=1",
                         f"事案「{name.strip()}」を作りました（直近{days}日: 自動 {s.auto} / 確認待ち {s.pending}）")

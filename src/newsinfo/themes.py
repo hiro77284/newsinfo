@@ -304,6 +304,38 @@ def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclud
     return cur.lastrowid
 
 
+def update_case(conn: sqlite3.Connection, case_id: int, keywords: list[str], exclude: list[str] | None = None,
+                days: int = 30) -> AssignStats:
+    """事案のキーワードを変え、直近 days 日の記事群と、いま付いている記事群を振り分け直す.
+
+    付いている記事群は古いものも見直す（外したキーワードだけで付いていたものが残らないように）。
+    人が承認・却下したものは変えない。
+    """
+    c = conn.execute("SELECT * FROM cases WHERE id=?", (case_id,)).fetchone()
+    if not c or c["level"] != "case":
+        raise ValueError("キーワードを変えられるのは事案だけです（テーマは themes.yaml で変えます）")
+    if c["state"] == "closed":
+        raise ValueError("終了した事案のキーワードは変えられません")
+    if not keywords:
+        raise ValueError("キーワードを1つ以上指定してください")
+    defn = json.loads(c["definition"])
+    defn.update(keywords=keywords, exclude=exclude or [])
+    conn.execute("UPDATE cases SET definition=?, fingerprint=?, updated_at=? WHERE id=?",
+                 (json.dumps(defn, ensure_ascii=False), _fingerprint(defn), now_iso(), case_id))
+    conn.commit()
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    ids = [r["id"] for r in conn.execute(
+        """SELECT id FROM stories WHERE last_published_at >= ?
+           UNION SELECT story_id FROM case_stories WHERE case_id=? AND state IN ('auto','pending')""",
+        (since, case_id))]
+    st = assign_cases(conn, story_ids=ids, case_ids=[case_id])
+    conn.execute("""UPDATE cases SET last_story_at=(SELECT MAX(s.last_published_at) FROM case_stories cs
+                      JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=cases.id
+                      AND cs.state IN ('auto','accepted')) WHERE id=?""", (case_id,))
+    conn.commit()
+    return st
+
+
 def resolve_case(conn: sqlite3.Connection, ref: str) -> sqlite3.Row | None:
     """数字なら id、それ以外はテーマの id（themes.yaml）で探す."""
     if ref.isdigit():

@@ -3,10 +3,29 @@
 {% block title %}{{ c.name }}{% endblock %}
 {% block body %}
 {% set key = c.theme_key or c.id %}
+{% macro form_message() %}{% if form_msg %}<div class="msg {% if form_msg.startswith('エラー') %}err{% endif %}">{{ form_msg }}</div>{% endif %}{% endmacro %}
+{% macro keyword_fields(keywords, exclude, days) %}
+    <p>キーワード <input type="text" name="keywords" class="wide" placeholder="例: 制裁, Russia sanctions" value="{{ keywords }}"><br>
+      <span class="muted">カンマで区切ります。英語は空白を含む語句も1つのキーワードになります。どれか1つでも当たれば点が付きます。</span></p>
+    <p>除外する語 <input type="text" name="exclude" class="wide" placeholder="省略可" value="{{ exclude }}"></p>
+    <p>さかのぼる日数 <input type="number" name="days" value="{{ days }}" min="1" max="3650" required></p>
+{% endmacro %}
+{% macro suggest_button() %}{% if can_suggest %}<button class="sub" formaction="/c/{{ key }}/suggest#form">英語の候補を出す</button> <span class="muted">名前とキーワードから Ollama が候補を出し、キーワードの欄に足します（数秒〜1分）</span>{% endif %}{% endmacro %}
 {% set ret = "/c/" ~ key ~ "?days=" ~ days ~ "&pending=" ~ pending %}
 <h1>{{ c.name }} <span class="muted">{{ "テーマ" if c.level == "theme" else "事案" }} {{ c.id }}{% if c.state == "closed" %}（終了）{% endif %}{% if c.kind == "reading" %}（読むだけ）{% endif %}</span></h1>
 {% if parent %}<p class="muted">テーマ: <a href="/c/{{ parent.theme_key or parent.id }}">{{ parent.name }}</a></p>{% endif %}
 <p class="muted">{% if defn.keywords %}キーワード: {{ defn.keywords | join("、") }}{% endif %}{% if defn.feeds %}　フィード: {{ defn.feeds | join("、") }}{% endif %}{% if defn.categories %}　分野: {{ defn.categories | join("、") }}{% endif %}{% if defn.exclude %}　除外: {{ defn.exclude | join("、") }}{% endif %}{% if defn.entities %}　注目対象: {{ defn.entities | join("、") }}{% endif %}</p>
+{% if c.level == "case" and c.state != "closed" %}
+<details class="box" id="form" {% if form %}open{% endif %}>
+  <summary>キーワードを変える</summary>
+  {{ form_message() }}
+  <form method="post" action="/c/{{ key }}/edit#form">
+    {{ keyword_fields(form.keywords if form else defn.keywords | join(", "), form.exclude if form else defn.exclude | join(", "), form.days if form else 30) }}
+    <p><button>変更する</button> {{ suggest_button() }}</p>
+    <p class="muted">変更すると、さかのぼる日数の記事群と、いま付いている記事群を振り分け直します。手で承認・却下したものは変わりません。</p>
+  </form>
+</details>
+{% endif %}
 {% if children %}
 <p>配下の事案: {% for x in children %}<a href="/c/{{ x.id }}">{{ x.name }}</a>{% if x.state == "closed" %}<span class="muted">（終了）</span>{% endif %}{% if not loop.last %}、{% endif %}{% endfor %}</p>
 {% endif %}
@@ -26,14 +45,14 @@
 {% endfor %}
 
 {% if c.level == "theme" %}
-<div class="box">
+<div class="box" id="form">
   <b>このテーマの中に事案を作る</b>
-  <form method="post" action="/c/{{ key }}/new">
-    <p>名前 <input type="text" name="name" class="wide" placeholder="例: 対ロ制裁"></p>
-    <p>キーワード <input type="text" name="keywords" class="wide" placeholder="例: 制裁, sanctions（カンマか空白で区切る）"></p>
-    <p>除外する語 <input type="text" name="exclude" class="wide" placeholder="省略可"></p>
-    <p>さかのぼる日数 <input type="text" name="days" value="30" size="4"> <button>作る</button></p>
-    <p class="muted">テーマに付いた記事群の中から、キーワードで振り分けます。</p>
+  {{ form_message() }}
+  <form method="post" action="/c/{{ key }}/new#form">
+    <p>名前 <input type="text" name="name" class="wide" placeholder="例: 対ロ制裁" value="{{ form.name if form else "" }}"></p>
+    {{ keyword_fields(form.keywords if form else "", form.exclude if form else "", form.days if form else 30) }}
+    <p><button>作る</button> {{ suggest_button() }}</p>
+    <p class="muted">テーマに付いた記事群の中から、キーワードで振り分けます。キーワードは作ったあとでも変えられます。</p>
   </form>
 </div>
 {% elif c.state != "closed" %}
