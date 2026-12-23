@@ -31,7 +31,7 @@ from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, sugge
 from .manual import PLATFORMS, add_sns_post, add_url
 from .pipeline import tag_new_stories
 from .stories import assign_stories, split_article
-from .themes import assign_cases, create_case, decide, resolve_case, update_case
+from .themes import DuplicateCase, assign_cases, create_case, decide, resolve_case, update_case
 
 log = logging.getLogger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
@@ -284,6 +284,8 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) ->
             try:
                 cid = create_case(conn, name.strip(), _words(keywords), _words(exclude), p["id"])
             except ValueError as e:
+                if isinstance(e, DuplicateCase) and e.same:    # 二度押し・再送信: 作った事案をそのまま開く
+                    return back(f"/c/{e.case_id}?days={days}&pending=1", f"事案「{name.strip()}」は作成済みです")
                 return case_view(request, ref, form=form, form_msg=f"エラー: {e}")
             s = assign_cases(conn, case_ids=[cid], days=days)
             return back(f"/c/{cid}?days={days}&pending=1",

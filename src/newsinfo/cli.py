@@ -353,7 +353,11 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"テーマが見つかりません: {args.theme}", file=sys.stderr)
                     return 1
                 parent = p["id"]
-            cid = create_case(conn, args.name, args.kw, args.exclude, parent)
+            try:
+                cid = create_case(conn, args.name, args.kw, args.exclude, parent)
+            except ValueError as e:
+                print(e, file=sys.stderr)
+                return 1
             s = assign_cases(conn, case_ids=[cid], days=args.days)
             print(f"事案 {cid}「{args.name}」を作りました（直近{args.days}日: 自動 {s.auto} / 確認待ち {s.pending}）")
             return 0
