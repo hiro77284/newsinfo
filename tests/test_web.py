@@ -1,6 +1,7 @@
 """Web 画面: 表示・承認／却下・事案の作成・分割・手動登録."""
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from html import unescape
 
 import httpx
@@ -228,3 +229,25 @@ def test_edit_case_keywords(web, cfg, conn):
     assert "キーワードを変える" not in c.get(f"/c/{cid}").text
     c.post(f"/c/{cid}/edit", data={"keywords": "x"})
     assert json.loads(conn.execute("SELECT definition FROM cases WHERE id=?", (cid,)).fetchone()[0])["keywords"] == ["禁輸"]
+
+
+def test_same_case_is_not_created_twice(web, conn):
+    c, _ = web
+
+    def n():
+        return conn.execute("SELECT COUNT(*) FROM cases WHERE name='防空' AND level='case'").fetchone()[0]
+    data = {"name": "防空", "keywords": "防空, air defence"}
+    # 二度押し（ほぼ同時に2回届く）
+    with ThreadPoolExecutor(4) as ex:
+        res = list(ex.map(lambda _: c.post("/c/eu/new", data=data, follow_redirects=False), range(4)))
+    assert n() == 1
+    assert len({r.headers["location"].split("?")[0] for r in res}) == 1    # どれも同じ事案を開く
+    # キーワードが違うときは、入力を残して既にあることを知らせる
+    r = c.post("/c/eu/new", data={"name": "防空 ", "keywords": "迎撃"})
+    assert n() == 1 and "既にあります" in r.text and field(r.text, "keywords") == "迎撃"
+    # 別のテーマや、終了したあとなら同じ名前で作れる
+    c.post("/c/ukraine/new", data=data)
+    assert n() == 2
+    c.post(res[0].headers["location"].split("?")[0] + "/close")
+    c.post("/c/eu/new", data=data)
+    assert n() == 3

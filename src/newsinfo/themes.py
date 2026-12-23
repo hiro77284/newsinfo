@@ -285,9 +285,18 @@ def decide(conn: sqlite3.Connection, case_id: int, story_id: int, accept: bool) 
     conn.commit()
 
 
+class DuplicateCase(ValueError):
+    """同じテーマに同じ名前の事案（終了したものを除く）が既にある."""
+
+    def __init__(self, name: str, case_id: int, same: bool):
+        super().__init__(f"事案「{name}」は既にあります（番号 {case_id}）。キーワードはその事案のページで変えられます")
+        self.case_id = case_id
+        self.same = same    # キーワードと除外する語も同じ（ボタンの二度押しなど）
+
+
 def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclude: list[str] | None = None,
                 parent_id: int | None = None, auto: float = DEFAULT_AUTO, review: float = DEFAULT_REVIEW) -> int:
-    """事案を作る（キーワードで振り分け）。parent_id はテーマの id."""
+    """事案を作る（キーワードで振り分け）。parent_id はテーマの id。同じテーマに同名の事案があれば DuplicateCase."""
     if not keywords:
         raise ValueError("キーワードを1つ以上指定してください")
     if parent_id is not None:
@@ -296,6 +305,15 @@ def create_case(conn: sqlite3.Connection, name: str, keywords: list[str], exclud
             raise ValueError(f"テーマ {parent_id} がありません")
     defn = {"keywords": keywords, "exclude": exclude or [], "sources": [], "auto": auto, "review": review}
     now = now_iso()
+    # 確認と登録の間に、二度押しの2つ目の要求が割り込まないようにする
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    for r in conn.execute("""SELECT id, name, definition FROM cases WHERE level='case' AND parent_id IS ?
+                             AND state != 'closed' ORDER BY id""", (parent_id,)).fetchall():
+        if _norm(r["name"]) == _norm(name):
+            conn.rollback()
+            old = json.loads(r["definition"])
+            raise DuplicateCase(r["name"], r["id"], all((old.get(k) or []) == defn[k] for k in ("keywords", "exclude")))
     cur = conn.execute(
         """INSERT INTO cases (level, name, kind, parent_id, definition, fingerprint, created_at, updated_at)
            VALUES ('case',?,'event',?,?,?,?,?)""",
