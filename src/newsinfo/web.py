@@ -3,6 +3,8 @@
 - FastAPI + Jinja2。JavaScript なし（フォームの送信だけ）。secinfo の Web 画面と同じ作り。
 - 既定はサーバ自身（127.0.0.1:8766）だけで待ち受け、SSH のポート転送で見る。
   LAN に公開するときは環境変数 NEWSINFO_WEB_PASSWORD を設定すると Basic 認証がかかる。
+- /api/ は Chrome 拡張（extension/）の受け口。環境変数 NEWSINFO_CAPTURE_TOKEN のトークンで認証する
+  （Basic 認証とは別。未設定なら受け付けない）。
 - DB はリクエストごとに開いて閉じる（収集・LLM のタイマーと同時に動いてよい）。
 """
 from __future__ import annotations
@@ -22,13 +24,14 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 
 from .config import Config
 from .db import connect, open_db
 from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords
-from .manual import PLATFORMS, add_sns_post, add_url
+from .manual import PLATFORMS, add_sns_post, add_url, capture
 from .pipeline import tag_new_stories
 from .stories import assign_stories, split_article
 from .themes import DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case, update_case
@@ -41,7 +44,17 @@ MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し�
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
 DAYS_CHOICES = (1, 3, 7, 30, 90)
+MAX_CAPTURE_BYTES = 30 * 1024 * 1024   # 拡張から受け取る1件の上限（拡張側は HTML 20MB まで）
+CAPTURE_FETCH_TIMEOUT = 15             # URL だけ送られたときの本文取得の上限（秒）。拡張は 30 秒で待つのをやめる
 JAPANESE = re.compile(r"[\u3005-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")   # かな・カナ・漢字
+
+
+class CaptureIn(BaseModel):
+    """Chrome 拡張から送られる1ページ."""
+    url: str
+    title: str | None = None
+    html: str | None = None        # なければ URL だけの登録
+    case_ids: list[int] = []       # 付けるテーマ・事案
 
 
 def _since(days: float) -> str:
@@ -76,12 +89,14 @@ def reassign(conn) -> None:
     assign_cases(conn)
 
 
-def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) -> FastAPI:
-    """llm_transport はテスト用（Ollama の代わりに応答する）."""
+def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
+               fetch_transport: httpx.BaseTransport | None = None) -> FastAPI:
+    """llm_transport・fetch_transport はテスト用（Ollama・ニュースサイトの代わりに応答する）."""
     app = FastAPI(title="newsinfo", docs_url=None, redoc_url=None, openapi_url=None)
     tpl = Jinja2Templates(directory=str(TEMPLATES))
     tz = ZoneInfo(cfg.timezone)
     password = os.environ.get("NEWSINFO_WEB_PASSWORD")
+    token = (os.environ.get("NEWSINFO_CAPTURE_TOKEN") or "").strip()
     llm_cfg = LlmConfig.from_config(cfg)
     connect(cfg.db_path).close()   # 起動時に一度だけスキーマの確認・移行を行う
 
@@ -122,8 +137,25 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) ->
         return out
 
     # ---------- 認証と CSRF ----------
+    def check_api(request: Request) -> tuple[int, str] | None:
+        if not token:
+            return 503, "サーバに NEWSINFO_CAPTURE_TOKEN が設定されていません（newsinfo.env に書いて再起動してください）"
+        scheme, _, given = request.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer" or not secrets.compare_digest(given.strip().encode(), token.encode()):
+            return 401, "トークンが違います"
+        if request.method == "POST":
+            size = request.headers.get("content-length", "")
+            if not size.isdigit():
+                return 411, "送信データの長さがわかりません"
+            if int(size) > MAX_CAPTURE_BYTES:
+                return 413, "ページが大きすぎます"
+        return None
+
     @app.middleware("http")
     async def guard(request: Request, call_next):
+        if request.url.path.startswith("/api/"):   # Chrome 拡張。画面の Basic 認証ではなくトークンで認証する
+            err = check_api(request)
+            return JSONResponse({"error": err[1]}, status_code=err[0]) if err else await call_next(request)
         if password:
             auth = request.headers.get("authorization", "")
             ok = False
@@ -446,6 +478,48 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None) ->
             reassign(conn)
             sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
         return back(f"/g/{sid}" if sid else "/add", f"投稿 {aid} を{'登録' if new else '更新'}しました")
+
+    # ---------- Chrome 拡張の受け口（構想書 4.5） ----------
+    @app.get("/api/cases")
+    def api_cases():
+        """拡張の「テーマ・事案を選んで送る」に出す一覧（テーマの下に事案が並ぶ順）."""
+        with db() as conn:
+            rows = conn.execute("""SELECT id, name, level, parent_id FROM cases WHERE enabled=1 AND state != 'closed'
+                                   ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
+            return {"cases": [dict(r) for r in rows]}
+
+    @app.post("/api/capture")
+    def api_capture(item: CaptureIn):
+        from .runner import make_client
+        client = None
+        if not item.html:
+            quick = replace(cfg, http={**(cfg.http or {}), "timeout": CAPTURE_FETCH_TIMEOUT, "max_retries": 0})
+            client = make_client(quick, transport=fetch_transport)
+        try:
+            with db() as conn:
+                try:
+                    c = capture(conn, cfg, item.url, title=item.title, html=item.html, client=client)
+                except ValueError as e:
+                    return JSONResponse({"error": str(e)}, status_code=400)
+                reassign(conn)
+                sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (c.article_id,)).fetchone()[0]
+                missing = 0
+                for cid in dict.fromkeys(item.case_ids):
+                    ok = conn.execute("SELECT 1 FROM cases WHERE id=? AND enabled=1 AND state != 'closed'",
+                                      (cid,)).fetchone()
+                    if ok and sid:
+                        decide(conn, cid, sid, accept=True)
+                    else:              # 一覧を出したあとに終了・削除された。記事の保存は取り消さない
+                        missing += 1
+                names = [r["name"] for r in conn.execute(
+                    """SELECT c.name FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                       WHERE cs.story_id=? AND cs.state IN ('auto','accepted') ORDER BY c.id""", (sid,))]
+        finally:
+            if client:
+                client.close()
+        return {"article_id": c.article_id, "path": f"/g/{sid}" if sid else "/", "new": c.new, "saved": c.saved,
+                "status": c.status, "status_ja": STATUS_JA.get(c.status, c.status), "chars": c.chars,
+                "cases": names, "missing_cases": missing}
 
     # ---------- 取得状況 ----------
     @app.get("/feeds", response_class=HTMLResponse)
