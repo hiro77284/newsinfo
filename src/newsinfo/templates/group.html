@@ -64,10 +64,10 @@
     <td>{{ a.src or a.source_id or "-" }}</td>
     <td>{% if a.id == s.lead_article_id %}★ {% endif %}{% if a.url.startswith("manual:") %}{{ a.title_user or a.title or "(見出しなし)" }}{% else %}<a href="{{ a.url }}" target="_blank" rel="noopener noreferrer">{{ a.title_user or a.title or a.url }}</a>{% endif %}
       {% if a.title_user %}<div class="muted">元の見出し: {{ a.title or "(見出しなし)" }}</div>{% endif %}
-      {% if a.chars %}<div><a href="/a/{{ a.id }}">本文を読む</a> <span class="muted">{{ "{:,}".format(a.chars) }}字</span></div>{% endif %}
       {% if arts|length > 1 %}<div class="muted"><a href="/a/{{ a.id }}#title">見出しを変える</a></div>{% endif %}
       {% if a.summary %}<div class="muted">{{ a.summary[:200] }}</div>{% endif %}</td>
-    <td class="muted">{{ STATUS_JA.get(a.status, a.status) }}{% if a.story_match in MATCH_JA %}<br>{{ MATCH_JA[a.story_match] }}{% endif %}</td>
+    <td class="muted">{{ STATUS_JA.get(a.status, a.status) }}{% if a.story_match in MATCH_JA %}<br>{{ MATCH_JA[a.story_match] }}{% endif %}
+      {% if a.chars %}<div><a class="btn" href="/a/{{ a.id }}" title="保存した本文（{{ "{:,}".format(a.chars) }}字）">本文を読む</a></div>{% endif %}</td>
     <td>{% if arts|length > 1 %}<form method="post" action="/g/{{ s.id }}/split" class="inline"><input type="hidden" name="article_id" value="{{ a.id }}"><button class="sub" title="この記事だけ別の記事群にする">外す</button></form>{% endif %}</td>
   </tr>
   {% endfor %}

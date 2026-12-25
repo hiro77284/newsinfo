@@ -60,7 +60,7 @@ def test_pages(web, conn):
 def test_article_body(web, conn):
     c, ids = web
     aid, sid = ids["eu"], story_of(conn, ids["eu"])
-    assert f'href="/a/{aid}"' in c.get(f"/g/{sid}").text
+    assert f'class="btn" href="/a/{aid}"' in c.get(f"/g/{sid}").text
     first = conn.execute("SELECT id FROM article_versions WHERE article_id=?", (aid,)).fetchone()[0]
     r = c.get(f"/a/{aid}")
     assert r.status_code == 200 and BODY_EN[:60] in unescape(r.text)
