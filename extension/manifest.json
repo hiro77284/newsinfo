@@ -1,10 +1,10 @@
 {
   "manifest_version": 3,
   "name": "newsinfo に送る",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "表示中の記事や SNS の投稿を、自分の newsinfo サーバに保存します（個人用）。",
   "minimum_chrome_version": "127",
-  "permissions": ["activeTab", "scripting", "contextMenus", "storage", "notifications"],
+  "permissions": ["activeTab", "scripting", "contextMenus", "storage", "notifications", "clipboardRead", "offscreen"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "action": { "default_popup": "popup.html", "default_title": "newsinfo に送る" },

@@ -1,4 +1,5 @@
 import { callApi } from "./api.js";
+import { headingFrom } from "./clipboard.js";
 import { readPost, snsPlatform } from "./sns.js";
 
 const $ = (id) => document.getElementById(id);
@@ -73,6 +74,25 @@ async function showPost(platform) {
   });
 }
 
+// クリップボードの文字を見出しの欄に入れておく。送る前に直したり消したりできる
+let clip = "";
+async function fillHeading() {
+  $("heading-box").hidden = false;
+  let text = "";
+  try {
+    text = await navigator.clipboard.readText();
+  } catch (e) {
+    console.warn(e);     // 画像が入っているときなど
+  }
+  const { heading, skipped } = await headingFrom(text, tab.url);
+  clip = heading;
+  if (!$("heading").value) $("heading").value = heading;
+  $("heading-hint").textContent = heading ? "クリップボードの文字を入れました。違うときは消すか直してください。"
+    : skipped ? `クリップボードの文字は使っていません（${skipped}）。` : "";
+}
+
+const sendPage = (button, mode) => send(button, { mode, heading: $("heading").value.trim(), clip });
+
 async function loadCases() {
   const box = $("cases");
   try {
@@ -102,10 +122,11 @@ const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 $("title").textContent = tab?.title ?? "";
 $("url").textContent = tab?.url ?? "";
 if (/^https?:/.test(tab?.url ?? "")) {
-  $("save").addEventListener("click", (e) => send(e.currentTarget, { mode: "page" }));
-  $("send-url").addEventListener("click", (e) => send(e.currentTarget, { mode: "url" }));
+  $("save").addEventListener("click", (e) => sendPage(e.currentTarget, "page"));
+  $("send-url").addEventListener("click", (e) => sendPage(e.currentTarget, "url"));
   const platform = snsPlatform(tab.url);
   if (platform) await showPost(platform);
+  else await fillHeading();
   await loadCases();
 } else {
   buttons.forEach((b) => (b.disabled = true));

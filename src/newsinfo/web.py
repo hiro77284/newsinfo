@@ -56,6 +56,7 @@ class CaptureIn(BaseModel):
     url: str
     title: str | None = None
     html: str | None = None        # なければ URL だけの登録
+    heading: str | None = None     # 人が付けた見出し（クリップボードなど）。title はページのタイトル
     case_ids: list[int] = []       # 付けるテーマ・事案
 
 
@@ -557,6 +558,9 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
     @app.post("/api/capture")
     def api_capture(item: CaptureIn):
         from .runner import make_client
+        heading = " ".join((item.heading or "").split())
+        if len(heading) > TITLE_MAX:     # 記事を保存する前に確かめる
+            return JSONResponse({"error": f"見出しは{TITLE_MAX}字までです（{len(heading)}字）"}, status_code=400)
         client = None
         if not item.html:
             quick = replace(cfg, http={**(cfg.http or {}), "timeout": CAPTURE_FETCH_TIMEOUT, "max_retries": 0})
@@ -567,12 +571,15 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                     c = capture(conn, cfg, item.url, title=item.title, html=item.html, client=client)
                 except ValueError as e:
                     return JSONResponse({"error": str(e)}, status_code=400)
+                if heading:
+                    set_title(conn, c.article_id, heading)
                 placed = place(conn, c.article_id, item.case_ids)
         finally:
             if client:
                 client.close()
         return {"article_id": c.article_id, "new": c.new, "saved": c.saved, "status": c.status,
-                "status_ja": STATUS_JA.get(c.status, c.status), "chars": c.chars, **placed}
+                "status_ja": STATUS_JA.get(c.status, c.status), "chars": c.chars,
+                "heading": heading or None, **placed}
 
     @app.post("/api/post")
     def api_post(item: PostIn):
