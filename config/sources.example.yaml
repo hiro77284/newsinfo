@@ -67,6 +67,31 @@ sources:
       # 2026-12-21: 401 で拒否されたため無効（ボット対策）。将来使えるようになったら enabled を外す
       - {url: "https://www.reuters.com/arc/outboundfeeds/news-sitemap-index/?outputType=xml", type: sitemap, label: News sitemap, enabled: false}
 
+  # 中東の2サイトは見出しだけ（body: false）。読みたい記事の全文は Chrome 拡張から送る
+  - id: aljazeera
+    name: Al Jazeera
+    kind: broadcaster
+    lang: en
+    primary: true
+    reliability: medium
+    domains: [aljazeera.com]
+    fetch: {interval: 1h, body: false}
+    notes: 規約で本文の自動での抜き取りを制限しているので、RSS の見出しと概要だけを使う（2026-12-25 確認）。動画の記事も混ざる
+    feeds:
+      - {url: "https://www.aljazeera.com/xml/rss/all.xml", label: All}
+
+  - id: timesofisrael
+    name: The Times of Israel
+    kind: newspaper
+    lang: en
+    primary: true
+    reliability: medium
+    domains: [timesofisrael.com]
+    fetch: {interval: 1h, body: false}
+    notes: RSS（/feed/）は robots.txt で自動取得を断っていて 403 になるので使わない。robots.txt に載っているニュースサイトマップから見出し・URL・日時だけを取る（2026-12-25 確認）
+    feeds:
+      - {url: "https://www.timesofisrael.com/news-sitemap.xml", type: sitemap, label: News sitemap}
+
   - id: kantei
     name: 首相官邸
     kind: gov
