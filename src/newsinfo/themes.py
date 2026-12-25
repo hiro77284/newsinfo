@@ -129,16 +129,27 @@ def sync_themes(conn: sqlite3.Connection, defs: list[ThemeDef]) -> list[int]:
 
 # ---- キーワードの照合 ----
 
+def _nfkc(s: str) -> str:
+    return unicodedata.normalize("NFKC", s or "")
+
+
 def _norm(s: str) -> str:
-    return unicodedata.normalize("NFKC", s or "").lower()
+    return _nfkc(s).lower()
 
 
 def _pattern(word: str) -> re.Pattern:
-    """英数字だけの語は単語境界で照合する（EU が EURO に当たらないように）。日本語は部分一致."""
-    w = _norm(word)
+    """英数字だけの語は単語境界で照合する（EU が EURO に当たらないように）。日本語は部分一致.
+
+    大文字だけで書いた語（IT、AI、EU など）は大文字のときだけ当てる（代名詞の it などに当たらないように）。
+    ほかは大文字・小文字を区別しない。照合する文は _nfkc だけを通したもの。
+    """
+    raw = _nfkc(word)
+    if raw.isupper() and re.fullmatch(r"[A-Z0-9][A-Z0-9 .\-']*", raw):
+        return re.compile(r"(?<![A-Za-z0-9])" + re.escape(raw) + r"(?![A-Za-z0-9])")
+    w = raw.lower()
     if re.fullmatch(r"[a-z0-9][a-z0-9 .\-']*", w):
-        return re.compile(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])")
-    return re.compile(re.escape(w))
+        return re.compile(r"(?<![a-z0-9])" + re.escape(w) + r"(?![a-z0-9])", re.IGNORECASE)
+    return re.compile(re.escape(w), re.IGNORECASE)
 
 
 @dataclass
@@ -150,7 +161,7 @@ class Score:
 def score_text(defn: dict, title: str, body: str, entities: set[str] | None = None,
                feeds: set[str] | None = None, categories: set[str] | None = None) -> Score:
     """feeds は記事群の記事が来たフィード（"情報源id:ラベル" と URL の両方）、categories は LLM の分野判定."""
-    t, b = _norm(title), _norm(body)
+    t, b = _nfkc(title), _nfkc(body)
     total = 0.0
     hits = []
     # フィード・分野が当たれば、それだけで自動の点数に届く（除外語は下で効く）
