@@ -185,3 +185,23 @@ def test_sns_post_replaces_captured_page(api, conn):
     assert versions(conn, a["id"])[-1] == POST["body"]
     title = conn.execute("SELECT title FROM stories WHERE id=?", (a["story_id"],)).fetchone()[0]
     assert title == POST["body"]
+
+
+def test_heading(api, conn):
+    """クリップボードの見出し: 新しい記事にも登録済みの記事にも付き、元の見出しは残る."""
+    def story_title(r):
+        return conn.execute("SELECT title FROM stories WHERE id=?", (int(r["path"].split("/")[-1]),)).fetchone()[0]
+
+    r = api.post("/api/capture", json={"url": URL, "html": FULL, "heading": " コピーした\n見出し "}).json()
+    a = article(conn, r["article_id"])
+    assert r["heading"] == a["title_user"] == story_title(r) == "コピーした 見出し"
+    assert "EU、新たな対ロ制裁で合意" in a["title"]
+    # 見出しなしで送り直しても消えず、別の見出しなら付け替わる
+    r = api.post("/api/capture", json={"url": URL, "html": FULL, "heading": " "}).json()
+    assert r["heading"] is None and story_title(r) == "コピーした 見出し"
+    r = api.post("/api/capture", json={"url": URL, "heading": "別の見出し"}).json()
+    assert story_title(r) == "別の見出し"
+    # 長すぎる見出しは、記事を保存する前に断る
+    n = conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0]
+    assert api.post("/api/capture", json={"url": URL + "/2", "html": FULL, "heading": "あ" * 301}).status_code == 400
+    assert conn.execute("SELECT COUNT(*) FROM articles").fetchone()[0] == n

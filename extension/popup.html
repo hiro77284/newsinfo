@@ -15,6 +15,10 @@
     <label>投稿の URL <input name="url" type="url" placeholder="省略可"></label>
     <div class="row"><button id="save-post" class="main">この投稿を保存</button></div>
   </form>
+  <div id="heading-box" hidden>
+    <label>見出し <textarea id="heading" rows="2" maxlength="300" placeholder="空ならページから自動で決めます"></textarea></label>
+    <p id="heading-hint" class="muted"></p>
+  </div>
   <div id="page-buttons" class="row">
     <button id="save" class="main">このページを保存</button>
     <button id="send-url" class="sub">URL だけ送る</button>

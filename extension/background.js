@@ -1,5 +1,6 @@
 // 送信の本体。ポップアップを閉じても送信が続くよう、送る処理はすべてここで行う。
 import { callApi, loadSettings } from "./api.js";
+import { headingFrom, rememberUsed } from "./clipboard.js";
 import { readPost, snsPlatform } from "./sns.js";
 
 const MAX_HTML_CHARS = 20_000_000;
@@ -67,16 +68,36 @@ async function sendPost(post, caseIds) {
   return { ok: true, warn: r.missing_cases > 0, message: [...lines, ...caseLines(r)].join("\n"), link: server + r.path };
 }
 
-async function send({ tabId, mode, caseIds = [], post }) {
+// 右クリックから送るとき。読めなければ見出しなしで送る
+async function readClipboard() {
+  try {
+    await chrome.offscreen.createDocument({
+      url: "offscreen.html", reasons: ["CLIPBOARD"], justification: "コピーした見出しを読むため",
+    });
+    return await chrome.runtime.sendMessage({ type: "read-clipboard" });
+  } catch (e) {
+    console.warn(e);
+    return "";
+  } finally {
+    await chrome.offscreen.closeDocument().catch(() => {});
+  }
+}
+
+// heading は見出しの欄の文字、clip はクリップボードから欄に入れた文字。右クリックからのときはどちらもない
+async function send({ tabId, mode, caseIds = [], post, heading, clip }) {
   if (post) return sendPost(post, caseIds);
   const tab = await chrome.tabs.get(tabId);
   const platform = snsPlatform(tab.url);
   if (platform) return sendPost(await readPostForMenu(tabId, platform), caseIds);
   if (!/^https?:/.test(tab.url ?? "")) throw new Error("http:// か https:// のページだけ送れます。");
   const page = mode === "url" ? { url: tab.url, title: tab.title.toWellFormed() } : await readTab(tabId);
-  const r = await callApi("/api/capture", { body: { ...page, case_ids: caseIds } });
+  if (heading === undefined) heading = clip = (await headingFrom(await readClipboard(), tab.url)).heading;
+  const r = await callApi("/api/capture", { body: { ...page, heading: heading || null, case_ids: caseIds } });
+  if (heading && clip) await rememberUsed(clip, tab.url);
   const { server } = await loadSettings();
-  return { ok: true, warn: isWarn(r, mode), message: describe(r, mode), link: server + r.path };
+  const lines = [describe(r, mode)];
+  if (heading) lines.push(r.heading ? `見出し: ${r.heading}` : "見出しは付けられませんでした。サーバの newsinfo を更新してください");
+  return { ok: true, warn: isWarn(r, mode) || Boolean(heading && !r.heading), message: lines.join("\n"), link: server + r.path };
 }
 
 function isWarn(r, mode) {
