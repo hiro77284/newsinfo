@@ -1,15 +1,17 @@
 """Step 3: 注目対象の名寄せ・LLM 抽出（Ollama はモック）・埋め込みによる記事群の統合・日次まとめ."""
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
 
+from newsinfo import llm
 from newsinfo.digest import build_digest
 from newsinfo.llm import LlmConfig, OllamaClient, latest_extract
 from newsinfo.pipeline import run_llm, tag_new_stories
 from newsinfo.sources import load_sources, sync_sources
 from newsinfo.stories import assign_stories, merge_by_embedding, split_article
-from newsinfo.themes import ThemeDef, assign_cases, score_text, sync_themes
+from newsinfo.themes import ThemeDef, assign_cases, load_themes, score_text, sync_themes
 from newsinfo.watchlist import Matcher, load_watchlist, sync_watchlist, unknown_names
 
 from test_step2 import BODY_EU, BODY_OTHER, art, story_of
@@ -241,3 +243,27 @@ def test_theme_needs_some_condition(tmp_path):
     p.write_text("themes:\n  - id: x\n    name: X\n    categories: [政治]\n", encoding="utf-8")
     with pytest.raises(ValueError, match="使えない分野"):
         load_themes(p)
+
+
+def test_reclassify_after_category_change(conn, cfg, tmp_path):
+    """分野の一覧を変えて CLASSIFY_VERSION を上げると、前の版で判定済みの記事群も判定し直して振り分ける."""
+    p = tmp_path / "history.yaml"
+    p.write_text("themes:\n  - id: history\n    name: 歴史研究\n    categories: [歴史・考古]\n", encoding="utf-8")
+    sync_themes(conn, load_themes(p))
+    now = datetime.now(timezone.utc).isoformat()
+    sid = conn.execute("""INSERT INTO stories (title, first_published_at, last_published_at, created_at, updated_at)
+                          VALUES ('古墳から銅鏡が出土', ?, ?, ?, ?)""", (now, now, now, now)).lastrowid
+    llm._save(conn, sid, "classify", "qwen3:8b", "c1", {"categories": ["教育・文化"]}, None)
+    conn.execute("UPDATE llm_results SET created_at=?", ((datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),))
+    conn.commit()
+
+    def handler(req):
+        return httpx.Response(200, json={"message": {"content": json.dumps({"categories": ["歴史・考古"]})}})
+
+    lc = llm.LlmConfig(url="http://ollama")
+    client = llm.OllamaClient(lc, transport=httpx.MockTransport(handler))
+    done = llm.run_classify(conn, client, lc, llm.LlmStats())
+    assert done == [sid]
+    assert llm.story_categories(conn, sid) == {"歴史・考古"}
+    assert assign_cases(conn, story_ids=done).auto == 1
+    assert llm.pending_classify(conn, lc.model, 10) == []   # 同じ版では判定し直さない

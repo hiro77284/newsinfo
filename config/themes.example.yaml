@@ -12,7 +12,7 @@
 #   feeds      "情報源id:ラベル"（sources.yaml の feeds の label）か URL。このフィードの記事は自動で付ける
 #   categories LLM の分野判定。当たれば自動で付ける。使える分野:
 #              国際政治、国内政治、経済・企業、安全保障・軍事、社会・事件、科学・技術、
-#              教育・文化、環境・災害、健康・医療、スポーツ・芸能、その他
+#              教育・文化、歴史・考古、環境・災害、健康・医療、スポーツ・芸能、その他
 #   keywords.any・feeds・categories・entities のどれか1つは必要。
 #   「国際政治」のようにキーワードを並べきれない広いテーマは feeds と categories で作る（下の例）。
 #
@@ -84,3 +84,7 @@ themes:
   #   categories: [国際政治]
   #   keywords:
   #     exclude: [サッカー, 野球, World Cup]
+
+  # - id: history
+  #   name: 歴史研究
+  #   categories: [歴史・考古]
