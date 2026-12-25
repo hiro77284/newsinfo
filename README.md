@@ -25,7 +25,7 @@
 | 本文待ち (pending) | 登録済みで本文をまだ取っていない |
 | 本文あり (ok) | 本文を保存した |
 | 冒頭のみ (partial) | 本文が短い（有料記事の冒頭だけなど）。ブラウザから全文を送ると「本文あり」になる |
-| 見出しのみ (headline) | 台帳で `fetch.body: false` の情報源（ロイター、日経クロステック）。見出し・URL・説明文だけ |
+| 見出しのみ (headline) | 台帳で `fetch.body: false` の情報源（ロイター、日経クロステック、Al Jazeera、The Times of Israel、毎日新聞、The New York Times）。見出し・URL・説明文だけ |
 | 取得失敗 (failed) | 本文を取れなかった。`max_body_attempts` 回まで次回以降に再試行 |
 | 削除済み (deleted) | 404 / 410。保存済みの版は残る |
 
@@ -171,7 +171,7 @@ sudo systemctl enable --now newsinfo-collect.timer
 
 ### 初期の情報源について
 
-`config/sources.example.yaml` に、NHK・BBC・ロイター・首相官邸・経済産業省・日経クロステック・note（3著者とタグ「PowerPoint」）を入れている。「要確認」と書いたフィードは 2026-12 時点で提供状況を確かめられていないので、最初に `check-sources` で確かめ、× のものは URL を直すか `enabled: false` にする。
+`config/sources.example.yaml` に、NHK・BBC・ロイター・Al Jazeera・The Times of Israel・毎日新聞・The New York Times・首相官邸・経済産業省・日経クロステック・note（3著者とタグ「PowerPoint」）を入れている。「要確認」と書いたフィードは 2026-12 時点で提供状況を確かめられていないので、最初に `check-sources` で確かめ、× のものは URL を直すか `enabled: false` にする。
 
 ## 開発
 

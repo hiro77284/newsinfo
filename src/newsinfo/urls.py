@@ -5,7 +5,7 @@ import re
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 # 追跡用の引数（同じ記事が別 URL にならないよう取り除く）
-TRACKING = re.compile(r"^(utm_|at_|fbclid$|gclid$|yclid$|mc_|ref$|ref_src$|cmpid$|ocid$|smid$|n_cid$)", re.I)
+TRACKING = re.compile(r"^(utm_|at_|fbclid$|gclid$|yclid$|mc_|ref$|ref_src$|cmpid$|ocid$|smid$|n_cid$|traffic_source$)", re.I)
 
 # 2階層目が汎用ラベルになっている国別ドメイン（example.co.jp → 3ラベルで1組織）
 SECOND_LEVEL = {"co", "or", "ne", "ac", "go", "gr", "ed", "lg", "ad", "com", "net", "org", "gov", "edu"}

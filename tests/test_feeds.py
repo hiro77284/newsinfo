@@ -37,6 +37,9 @@ def test_canon_url():
     assert canon_url("https://www.bbc.com/news/articles/abc123?at_medium=RSS&at_campaign=rss#x") == \
         "https://bbc.com/news/articles/abc123"
     assert canon_url("https://example.com/a/?id=3&utm_source=x") == "https://example.com/a?id=3"
+    # Al Jazeera の RSS のリンクに付く引数
+    assert canon_url("https://www.aljazeera.com/news/2026/12/25/abc?traffic_source=rss") == \
+        "https://aljazeera.com/news/2026/12/25/abc"
 
 
 def test_registrable_domain():
