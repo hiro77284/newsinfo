@@ -92,6 +92,37 @@ sources:
     feeds:
       - {url: "https://www.timesofisrael.com/news-sitemap.xml", type: sitemap, label: News sitemap}
 
+  - id: mainichi
+    name: 毎日新聞
+    kind: newspaper
+    lang: ja
+    primary: true
+    reliability: high
+    paywall: partial       # 有料記事あり。全文はブラウザから送る（構想書 4.5）
+    domains: [mainichi.jp]
+    fetch: {interval: 1h, body: false}
+    notes: 速報 RSS の見出しだけを使う。分野の区別はなく、スポーツ・芸能も混ざる
+    feeds:   # 要確認: 配信中であることは外部のフィード一覧で確認（2026-12-25）。サーバからの取得は未確認
+      - {url: "https://mainichi.jp/rss/etc/mainichi-flash.rss", label: 速報}
+
+  - id: nytimes
+    name: The New York Times
+    kind: newspaper
+    lang: en
+    primary: true
+    reliability: high
+    paywall: full          # 有料記事。全文はブラウザから送る（構想書 4.5）
+    domains: [nytimes.com]
+    fetch: {interval: 1h, body: false}
+    notes: RSS の見出しと概要だけを使う（2026-12-25 取得確認）。同じ記事が複数のフィードに出るが、URL で1件にまとまる
+    feeds:
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", label: World}
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/MiddleEast.xml", label: Middle East}
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/Europe.xml", label: Europe}
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/Politics.xml", label: Politics}
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml", label: Business}
+      - {url: "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml", label: Technology}
+
   - id: kantei
     name: 首相官邸
     kind: gov
