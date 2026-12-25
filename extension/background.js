@@ -1,5 +1,6 @@
 // 送信の本体。ポップアップを閉じても送信が続くよう、送る処理はすべてここで行う。
 import { callApi, loadSettings } from "./api.js";
+import { readPost, snsPlatform } from "./sns.js";
 
 const MAX_HTML_CHARS = 20_000_000;
 const MENU = {
@@ -43,8 +44,34 @@ async function readTab(tabId) {
   return { url: page.url, title: page.title.toWellFormed(), html: page.html.toWellFormed() };
 }
 
-async function send({ tabId, mode, caseIds = [] }) {
+// 右クリックから SNS の投稿を送るとき。確認の画面が出ないので、肝心の項目が読み取れなければ送らない
+async function readPostForMenu(tabId, platform) {
+  let post;
+  try {
+    [{ result: post }] = await chrome.scripting.executeScript({ target: { tabId }, func: readPost, args: [platform] });
+  } catch {
+    throw new Error("このページの内容は Chrome の制限で読み取れません。");
+  }
+  if (!post?.body || !post.author) {
+    throw new Error("投稿の本文か投稿者を読み取れませんでした。投稿を1件だけ開くか本文を選択してから、ツールバーのボタンで内容を確かめて送ってください。");
+  }
+  if (post.truncated) throw new Error("本文が途中で省略されています。「さらに表示」を押して全文を出してから送ってください。");
+  return post;
+}
+
+async function sendPost(post, caseIds) {
+  const r = await callApi("/api/post", { body: { ...post, case_ids: caseIds } });
+  const lines = [`投稿を${r.new ? "保存" : "更新"}しました（${post.author}、${r.chars.toLocaleString()}字）`];
+  if (!post.posted_at) lines.push("投稿日時がわからないため、今の日時で登録しました");
+  const { server } = await loadSettings();
+  return { ok: true, warn: r.missing_cases > 0, message: [...lines, ...caseLines(r)].join("\n"), link: server + r.path };
+}
+
+async function send({ tabId, mode, caseIds = [], post }) {
+  if (post) return sendPost(post, caseIds);
   const tab = await chrome.tabs.get(tabId);
+  const platform = snsPlatform(tab.url);
+  if (platform) return sendPost(await readPostForMenu(tabId, platform), caseIds);
   if (!/^https?:/.test(tab.url ?? "")) throw new Error("http:// か https:// のページだけ送れます。");
   const page = mode === "url" ? { url: tab.url, title: tab.title.toWellFormed() } : await readTab(tabId);
   const r = await callApi("/api/capture", { body: { ...page, case_ids: caseIds } });
@@ -69,9 +96,14 @@ function describe(r, mode) {
   } else {
     lines.push(`全文を保存しました（${r.chars.toLocaleString()}字）`);
   }
+  return [...lines, ...caseLines(r)].join("\n");
+}
+
+function caseLines(r) {
+  const lines = [];
   if (r.cases.length) lines.push(`テーマ・事案: ${r.cases.join("、")}`);
   if (r.missing_cases) lines.push("選んだテーマ・事案の一部は、終了か削除されているため付けられませんでした");
-  return lines.join("\n");
+  return lines;
 }
 
 async function mark(tabId, text, color) {

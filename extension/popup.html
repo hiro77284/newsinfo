@@ -4,7 +4,18 @@
 <body class="popup">
   <div id="title" class="title"></div>
   <div id="url" class="muted url"></div>
-  <div class="row">
+  <form id="post" hidden>
+    <p id="hint" class="muted"></p>
+    <label>本文 <textarea name="body" rows="6" required></textarea></label>
+    <div class="pair">
+      <label>投稿者 <input name="author" required></label>
+      <label>アカウント <input name="handle" placeholder="@xxx"></label>
+    </div>
+    <label>投稿日時（空なら今の日時） <input name="posted_at" type="datetime-local"></label>
+    <label>投稿の URL <input name="url" type="url" placeholder="省略可"></label>
+    <div class="row"><button id="save-post" class="main">この投稿を保存</button></div>
+  </form>
+  <div id="page-buttons" class="row">
     <button id="save" class="main">このページを保存</button>
     <button id="send-url" class="sub">URL だけ送る</button>
   </div>

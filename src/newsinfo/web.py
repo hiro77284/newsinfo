@@ -57,6 +57,17 @@ class CaptureIn(BaseModel):
     case_ids: list[int] = []       # 付けるテーマ・事案
 
 
+class PostIn(BaseModel):
+    """Chrome 拡張から送られる SNS の投稿."""
+    platform: str
+    author: str
+    body: str
+    handle: str | None = None
+    url: str | None = None
+    posted_at: str | None = None   # 不明なら空（届いた日時とみなす）
+    case_ids: list[int] = []
+
+
 def _since(days: float) -> str:
     return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
 
@@ -488,6 +499,22 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                                    ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
             return {"cases": [dict(r) for r in rows]}
 
+    def place(conn, aid: int, case_ids: list[int]) -> dict:
+        """登録した記事を記事群にまとめて振り分け、選ばれたテーマ・事案を付ける."""
+        reassign(conn)
+        sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
+        missing = 0
+        for cid in dict.fromkeys(case_ids):
+            ok = conn.execute("SELECT 1 FROM cases WHERE id=? AND enabled=1 AND state != 'closed'", (cid,)).fetchone()
+            if ok and sid:
+                decide(conn, cid, sid, accept=True)
+            else:              # 一覧を出したあとに終了・削除された。記事の保存は取り消さない
+                missing += 1
+        names = [r["name"] for r in conn.execute(
+            """SELECT c.name FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+               WHERE cs.story_id=? AND cs.state IN ('auto','accepted') ORDER BY c.id""", (sid,))]
+        return {"path": f"/g/{sid}" if sid else "/", "cases": names, "missing_cases": missing}
+
     @app.post("/api/capture")
     def api_capture(item: CaptureIn):
         from .runner import make_client
@@ -501,25 +528,29 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                     c = capture(conn, cfg, item.url, title=item.title, html=item.html, client=client)
                 except ValueError as e:
                     return JSONResponse({"error": str(e)}, status_code=400)
-                reassign(conn)
-                sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (c.article_id,)).fetchone()[0]
-                missing = 0
-                for cid in dict.fromkeys(item.case_ids):
-                    ok = conn.execute("SELECT 1 FROM cases WHERE id=? AND enabled=1 AND state != 'closed'",
-                                      (cid,)).fetchone()
-                    if ok and sid:
-                        decide(conn, cid, sid, accept=True)
-                    else:              # 一覧を出したあとに終了・削除された。記事の保存は取り消さない
-                        missing += 1
-                names = [r["name"] for r in conn.execute(
-                    """SELECT c.name FROM case_stories cs JOIN cases c ON c.id=cs.case_id
-                       WHERE cs.story_id=? AND cs.state IN ('auto','accepted') ORDER BY c.id""", (sid,))]
+                placed = place(conn, c.article_id, item.case_ids)
         finally:
             if client:
                 client.close()
-        return {"article_id": c.article_id, "path": f"/g/{sid}" if sid else "/", "new": c.new, "saved": c.saved,
-                "status": c.status, "status_ja": STATUS_JA.get(c.status, c.status), "chars": c.chars,
-                "cases": names, "missing_cases": missing}
+        return {"article_id": c.article_id, "new": c.new, "saved": c.saved, "status": c.status,
+                "status_ja": STATUS_JA.get(c.status, c.status), "chars": c.chars, **placed}
+
+    @app.post("/api/post")
+    def api_post(item: PostIn):
+        """SNS の投稿（構想書 4.6）。手動登録の貼り付けと同じ扱いにする."""
+        if not item.author.strip() or not item.body.strip():
+            return JSONResponse({"error": "投稿者と本文を入れてください"}, status_code=400)
+        if item.url and not re.match(r"https?://[^/\s]+", item.url.strip(), re.I):
+            return JSONResponse({"error": "投稿の URL は http:// か https:// で始めてください"}, status_code=400)
+        with db() as conn:
+            try:
+                aid, new = add_sns_post(conn, cfg, platform=item.platform, author_name=item.author.strip(),
+                                        body=item.body, handle=(item.handle or "").strip() or None,
+                                        url=(item.url or "").strip() or None,
+                                        posted_at=(item.posted_at or "").strip() or None)
+            except ValueError as e:
+                return JSONResponse({"error": str(e)}, status_code=400)
+            return {"article_id": aid, "new": new, "chars": len(item.body.strip()), **place(conn, aid, item.case_ids)}
 
     # ---------- 取得状況 ----------
     @app.get("/feeds", response_class=HTMLResponse)

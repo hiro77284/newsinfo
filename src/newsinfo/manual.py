@@ -105,7 +105,13 @@ def add_sns_post(conn: sqlite3.Connection, cfg: Config, *, platform: str, author
     title = body.splitlines()[0][:80]
     aid, _ = insert_article(conn, url=key, source_id=sid, origin="manual", kind="sns_post", title=title,
                             published_at=posted or now_iso(), author=author_name, status="ok")
-    add_version(conn, aid, body=body, origin="manual", title=title)
+    a = conn.execute("SELECT kind, story_id FROM articles WHERE id=?", (aid,)).fetchone()
+    if a["kind"] != "sns_post":     # 同じ URL をふつうのページとして登録済みだった: 投稿の内容に置き換える
+        conn.execute("""UPDATE articles SET kind='sns_post', source_id=?, title=?, author=?, status='ok',
+                          published_at=COALESCE(?, published_at), updated_at=? WHERE id=?""",
+                     (sid, title, author_name, posted, now_iso(), aid))
+    if add_version(conn, aid, body=body, origin="manual", title=title) and a["story_id"]:
+        refresh_after_body(conn, a["story_id"], aid)
     img_rel = None
     if image:
         dest_dir = cfg.images_dir / "sns"
