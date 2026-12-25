@@ -25,6 +25,7 @@ SIMHASH_BITS = 64
 SIMHASH_MAX_DIST = 8     # ハミング距離がこれ以下なら同じ記事群（別の記者が書き直した同じ話題は 20 以上離れる）
 MIN_TEXT_CHARS = 200     # 本文がこれより短い記事は SimHash を使わず見出しで比べる
 SHINGLE = 4              # 文字 n-gram の長さ（日本語は分かち書きしないので文字単位）
+TITLE_MAX = 300          # 手で付ける見出しの長さの上限
 TEXT_LIMIT = 3000        # SimHash に使う本文の先頭文字数（末尾の関連記事・広告の影響を減らす）
 
 _PUNCT = re.compile(r"[\s\W_]+", re.UNICODE)
@@ -160,11 +161,55 @@ def _refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
     times = sorted(_when(r) for r in rows)
     st = conn.execute("SELECT simhash, title_key FROM stories WHERE id=?", (story_id,)).fetchone()
     h = st["simhash"] if st["simhash"] is not None else simhash(_article_text(conn, lead))
+    pin, title = _story_title(conn, story_id, lead)
     conn.execute(
-        """UPDATE stories SET lead_article_id=?, title=?, first_published_at=?, last_published_at=?, simhash=?,
+        """UPDATE stories SET lead_article_id=?, title_article_id=?, title=?, first_published_at=?, last_published_at=?, simhash=?,
              title_key=COALESCE(title_key, ?), n_articles=?, n_sources=?, updated_at=? WHERE id=?""",
-        (lead["id"], lead["title"], times[0], times[-1], h, title_key(lead["title"]), len(rows),
+        (lead["id"], pin, title, times[0], times[-1], h, title_key(lead["title"]), len(rows),
          len({r["source_id"] for r in rows}), now_iso(), story_id))
+
+
+def _story_title(conn: sqlite3.Connection, story_id: int, lead: sqlite3.Row) -> tuple[int | None, str | None]:
+    """記事群の見出しを (手で付けた見出しを使う記事の id, 見出し) で返す.
+
+    代表記事の見出しを手で変えたら、あとで代表記事が入れ替わってもその見出しを使い続ける。
+    """
+    pin = conn.execute("""SELECT a.id, a.title_user FROM stories s JOIN articles a ON a.id=s.title_article_id
+                          WHERE s.id=? AND a.story_id=s.id AND a.title_user IS NOT NULL""", (story_id,)).fetchone()
+    if pin:
+        return pin["id"], pin["title_user"]
+    if lead["title_user"]:
+        return lead["id"], lead["title_user"]
+    return None, lead["title"]
+
+
+def set_title(conn: sqlite3.Connection, article_id: int, title: str | None) -> str | None:
+    """記事の見出しを手で変える。title が None か元の見出しと同じなら、元の見出しに戻す。付けた見出しを返す.
+
+    元の見出し（articles.title）は残し、振り分け・記事群の判定・LLM にはそちらを使い続ける。
+    """
+    a = conn.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    if not a:
+        raise ValueError(f"記事 {article_id} がありません")
+    if title is not None:
+        title = " ".join(title.split())
+        if not title:
+            raise ValueError("見出しを入れてください")
+        if len(title) > TITLE_MAX:
+            raise ValueError(f"見出しは{TITLE_MAX}字までです（{len(title)}字）")
+        if title == a["title"]:
+            title = None
+    conn.execute("UPDATE articles SET title_user=? WHERE id=?", (title, article_id))
+    s = conn.execute("SELECT * FROM stories WHERE id=?", (a["story_id"],)).fetchone()
+    if s:
+        if title and s["lead_article_id"] == article_id:   # 代表記事を変えたら、それを記事群の見出しにする
+            conn.execute("UPDATE stories SET title_article_id=? WHERE id=?", (article_id, s["id"]))
+        lead = conn.execute("SELECT * FROM articles WHERE id=?", (s["lead_article_id"],)).fetchone()
+        # updated_at は変えない（見出しを変えただけで振り分けをやり直さない）
+        conn.execute("UPDATE stories SET title_article_id=?, title=? WHERE id=?",
+                     (*_story_title(conn, s["id"], lead), s["id"]))
+    conn.commit()
+    return title
 
 
 def refresh_after_body(conn: sqlite3.Connection, story_id: int, article_id: int) -> None:
@@ -288,6 +333,8 @@ def _merge(conn: sqlite3.Connection, keep: int, drop: int) -> None:
                  "SELECT ?, entity_id FROM story_entities WHERE story_id=?", (keep, drop))
     conn.execute("DELETE FROM story_entities WHERE story_id=?", (drop,))
     conn.execute("DELETE FROM llm_results WHERE story_id=?", (drop,))
+    conn.execute("""UPDATE stories SET title_article_id=COALESCE(title_article_id,
+                      (SELECT title_article_id FROM stories WHERE id=?)) WHERE id=?""", (drop, keep))
     conn.execute("DELETE FROM stories WHERE id=?", (drop,))
     _refresh_story(conn, keep)
     conn.execute("UPDATE stories SET matched_at=NULL WHERE id=?", (keep,))   # 振り分けをやり直す

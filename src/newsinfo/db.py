@@ -205,6 +205,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE articles ADD COLUMN story_match TEXT")   # どの方法で記事群に入ったか
     if "embedding" not in {r["name"] for r in conn.execute("PRAGMA table_info(stories)")}:
         conn.execute("ALTER TABLE stories ADD COLUMN embedding BLOB")      # 代表記事の埋め込み（float32）
+    if "title_user" not in {r["name"] for r in conn.execute("PRAGMA table_info(articles)")}:
+        conn.execute("ALTER TABLE articles ADD COLUMN title_user TEXT")    # 手で付けた見出し（title は元のまま残す）
+    if "title_article_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(stories)")}:
+        conn.execute("ALTER TABLE stories ADD COLUMN title_article_id INTEGER")  # 手で付けた見出しを記事群の見出しに使う記事
     # 見出しに残った文字参照（&#39; など）を戻す。直したあとは該当行がなくなるので2回目以降は何もしない
     from .util import unescape_all
     for table in ("articles", "stories"):

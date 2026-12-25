@@ -25,7 +25,8 @@ def tag_new_stories(conn: sqlite3.Connection) -> int:
     if not m.items:
         return 0
     n = 0
-    for s in conn.execute("SELECT id, title FROM stories WHERE matched_at IS NULL OR matched_at < updated_at").fetchall():
+    for s in conn.execute("""SELECT s.id, a.title FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
+                             WHERE s.matched_at IS NULL OR s.matched_at < s.updated_at""").fetchall():
         tag_story(conn, s["id"], latest_extract(conn, s["id"]), s["title"], m)
         n += 1
     conn.commit()
@@ -63,7 +64,8 @@ def run_llm(conn: sqlite3.Connection, lc: LlmConfig | None, client: OllamaClient
         done = run_extracts(conn, client, lc, limit or lc.max_items, st)
         m = Matcher.from_db(conn)
         for sid in done:
-            t = conn.execute("SELECT title FROM stories WHERE id=?", (sid,)).fetchone()
+            t = conn.execute("""SELECT a.title FROM stories s JOIN articles a ON a.id=s.lead_article_id
+                                WHERE s.id=?""", (sid,)).fetchone()
             tag_story(conn, sid, latest_extract(conn, sid), t["title"] if t else None, m)
         conn.commit()
         st.merged = merge_by_embedding(conn)

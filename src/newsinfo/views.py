@@ -101,7 +101,7 @@ def show_story(conn, story_id: int, local) -> int:
         how = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み",
                "split": "分割"}.get(a["story_match"] or "", "")
         print(f"  {mark}{a['id']:>6} {local(a['published_at'] or a['first_seen_at'])} "
-              f"{(a['src'] or a['source_id'] or '-')[:16]:<16} {a['title'] or ''}{f'  ［{how}］' if how else ''}")
+              f"{(a['src'] or a['source_id'] or '-')[:16]:<16} {a['title_user'] or a['title'] or ''}{f'  ［{how}］' if how else ''}")
         print(f"           {a['url']}")
     return 0
 

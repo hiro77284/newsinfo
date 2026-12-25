@@ -1,3 +1,16 @@
+{% macro title_form(a, ret, current, note="") %}
+{% if a.title_user %}<p class="muted">元の見出し: {{ a.title or "(見出しなし)" }}</p>{% endif %}
+<details class="box">
+  <summary>見出しを変える</summary>
+  <form method="post" action="/a/{{ a.id }}/title">
+    <input type="hidden" name="ret" value="{{ ret }}">
+    <p id="title"><input type="text" name="title" class="wide" value="{{ current or '' }}" maxlength="{{ TITLE_MAX }}" aria-label="見出し"></p>
+    <p><button>変更する</button>{% if a.title_user %} <button class="sub" name="reset" value="1">元の見出しに戻す</button>{% endif %}</p>
+    <p class="muted">元の見出しは残ります。テーマ・事案への振り分けは変わりません。{{ note }}</p>
+  </form>
+</details>
+{% endmacro %}
+
 {% macro story(r, ret, case_id=None, kind="event") %}
 <div class="story">
   <div class="t">
