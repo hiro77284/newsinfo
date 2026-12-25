@@ -79,7 +79,20 @@ def test_score_text():
     assert score_text(d, "EURO 2028 news", "the EUR fell").score == 0     # 単語境界
     assert score_text(d, "", "欧州連合 欧州連合 欧州連合 欧州連合").score == 3   # 本文は1語3点まで
     assert score_text(d, "EU サッカー連盟", "").score == 0                 # 除外語が見出しに
-    assert score_text({"keywords": ["ＥＵ"]}, "eu", "").score == 3          # 全角・大文字小文字
+    assert score_text({"keywords": ["ＥＵ"]}, "EU", "").score == 3          # 全角
+    assert score_text({"keywords": ["sanctions"]}, "Sanctions", "").score == 3   # 大文字・小文字を区別しない
+
+
+def test_uppercase_keyword_is_case_sensitive():
+    """大文字だけの語は大文字のときだけ当てる（IT が代名詞の it に当たらない）."""
+    d = {"keywords": ["IT", "AI"]}
+    assert score_text(d, "Why it matters", "It was late. it rained. it stopped.").score == 0
+    assert score_text(d, "Ai Weiwei show opens", "").score == 0
+    assert score_text(d, "ITER and AIDS", "").score == 0
+    assert score_text(d, "ＩＴ企業の決算", "AIを使う").hits == ["IT", "AI"]
+    assert score_text({"keywords": ["Nato"]}, "NATO summit", "Nato said").score == 4   # 混在なら区別しない
+    assert score_text({"keywords": ["生成AI"]}, "生成ai の活用", "").score == 3          # 日本語を含む語も区別しない
+    assert score_text({"keywords": ["AI"], "exclude": ["IT"]}, "AI: why it matters", "").score == 3   # 除外語も同じ
 
 
 def test_assign_cases_and_review(conn, cfg):
