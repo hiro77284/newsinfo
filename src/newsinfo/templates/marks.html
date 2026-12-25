@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% from "_macros.html" import mark_buttons, story %}
+{% block title %}{{ MARKS[cur] }}{% endblock %}
+{% block body %}
+<h1>{{ MARKS[cur] }} <span class="muted">{{ counts.get(cur, 0) }} 件</span></h1>
+<div class="filters">
+  {% for m, label in MARKS.items() %}<a href="/marks?mark={{ m }}" {% if m == cur %}class="cur"{% endif %}>{{ label }}（{{ counts.get(m, 0) }}）</a>{% endfor %}
+</div>
+{% for r in rows %}
+  {{ story(r, "") }}
+  <div style="margin:6px 0 16px">{{ mark_buttons(r.id, r.marks, "/marks?mark=" ~ cur) }}</div>
+{% else %}
+<p class="muted">「{{ MARKS[cur] }}」を付けた記事群はありません。確認待ちの一覧か、記事群のページで付けられます。</p>
+{% endfor %}
+{% endblock %}

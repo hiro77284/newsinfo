@@ -1,6 +1,7 @@
 """Web 画面（構想書 10章）。CLI と同じ関数を通して、見る・承認／却下・事案を作る（キーワードを変える）・手動で登録する.
 
-- FastAPI + Jinja2。JavaScript なし（フォームの送信だけ）。secinfo の Web 画面と同じ作り。
+- FastAPI + Jinja2。フォームの送信だけで動く作り（secinfo と同じ）。JavaScript を使うのは、キー操作と
+  左右分割のある確認待ち（review.html）だけ。
 - 既定はサーバ自身（127.0.0.1:8766）だけで待ち受け、SSH のポート転送で見る。
   LAN に公開するときは環境変数 NEWSINFO_WEB_PASSWORD を設定すると Basic 認証がかかる。
 - /api/ は Chrome 拡張（extension/）の受け口。環境変数 NEWSINFO_CAPTURE_TOKEN のトークンで認証する
@@ -30,12 +31,14 @@ from pydantic import BaseModel
 
 from .config import Config
 from .db import connect, open_db
-from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords
+from .detail import Describer
+from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords, title_ja
 from .manual import PLATFORMS, add_sns_post, add_url, capture
 from .pipeline import tag_new_stories
 from .store import latest_version
-from .stories import TITLE_MAX, assign_stories, set_title, split_article
-from .themes import DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case, update_case
+from .stories import MARKS, TITLE_MAX, assign_stories, marks_of, set_mark, set_title, split_article
+from .themes import (DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case,
+                     undo_decision, update_case)
 
 log = logging.getLogger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
@@ -45,6 +48,7 @@ MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し�
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
 ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録"}
+REVIEW_LIMIT = 300      # 確認待ちの一覧に一度に出す件数
 DAYS_CHOICES = (1, 3, 7, 30, 90)
 MAX_CAPTURE_BYTES = 30 * 1024 * 1024   # 拡張から受け取る1件の上限（拡張側は HTML 20MB まで）
 CAPTURE_FETCH_TIMEOUT = 15             # URL だけ送られたときの本文取得の上限（秒）。拡張は 30 秒で待つのをやめる
@@ -121,6 +125,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
         return d.strftime({"md": "%m/%d %H:%M", "date": "%Y-%m-%d", "full": "%Y-%m-%d %H:%M",
                            "day": "%m/%d（%a）"}[style])
 
+    tpl.env.globals["MARKS"] = MARKS
     tpl.env.filters["dt"] = fmt
     tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, ORIGIN_JA=ORIGIN_JA,
                            DAYS_CHOICES=DAYS_CHOICES, TITLE_MAX=TITLE_MAX)
@@ -142,12 +147,20 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             url += ("&" if "?" in url else "?") + urlencode({"msg": msg})
         return RedirectResponse(url, status_code=303)
 
+    def done(request: Request, url: str, msg: str, code: int = 400):
+        """操作の結果を返す。確認待ちの画面の JavaScript には JSON で、フォームには元の画面への転送で."""
+        if "application/json" in request.headers.get("accept", ""):
+            ok = not msg.startswith("エラー")
+            return JSONResponse({"ok": ok, "msg": msg}, status_code=200 if ok else code)
+        return back(url, msg)
+
     def with_extract(conn, rows) -> list[dict]:
         out = []
         for r in rows:
             d = dict(r)
             ex = latest_extract(conn, r["id"]) or {}
             d["summary_ja"] = ex.get("summary_ja")
+            d["marks"] = marks_of(conn, r["id"])
             out.append(d)
         return out
 
@@ -376,15 +389,51 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             return back(f"/c/{parent['theme_key'] or parent['id']}" if parent else "/", f"事案「{c['name']}」を削除しました")
 
     @app.post("/decide")
-    def decide_post(case_id: int = Form(...), story_id: int = Form(...), accept: int = Form(...),
+    def decide_post(request: Request, case_id: int = Form(...), story_id: int = Form(...), accept: int = Form(...),
                     ret: str = Form("")):
         with db() as conn:
             c = conn.execute("SELECT name FROM cases WHERE id=?", (case_id,)).fetchone()
             if not c:
-                return back("/", "エラー: テーマ・事案が見つかりません")
+                return done(request, "/", "エラー: テーマ・事案が見つかりません", 404)
+            if not conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone():
+                return done(request, _safe_ret(ret, "/"), f"エラー: 記事群 {story_id} が見つかりません"
+                            "（ほかの記事群にまとめられた可能性があります。画面を読み込み直してください）", 404)
             decide(conn, case_id, story_id, accept=bool(accept))
         word = "付けました" if accept else "外しました"
-        return back(_safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{c['name']}」に{word}")
+        return done(request, _safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{c['name']}」に{word}")
+
+    @app.post("/decide/undo")
+    def decide_undo(request: Request, case_id: int = Form(...), story_id: int = Form(...), ret: str = Form("")):
+        with db() as conn:
+            ok = undo_decision(conn, case_id, story_id)
+        return done(request, _safe_ret(ret, "/review"), f"記事群 {story_id} を確認待ちに戻しました" if ok
+                    else f"エラー: 記事群 {story_id} は確認待ちに戻せませんでした（画面を読み込み直してください）", 409)
+
+    # ---------- 印（注目・後で読む） ----------
+    @app.post("/mark")
+    def mark_post(request: Request, story_id: int = Form(...), mark: str = Form(...), on: int = Form(...),
+                  ret: str = Form("")):
+        dest = _safe_ret(ret, f"/g/{story_id}")
+        with db() as conn:
+            try:
+                set_mark(conn, story_id, mark, bool(on))
+            except ValueError as e:
+                return done(request, dest, f"エラー: {e}")
+        return done(request, dest, f"「{MARKS[mark]}」を{'付けました' if on else '外しました'}")
+
+    @app.get("/marks", response_class=HTMLResponse)
+    def marks_page(request: Request, mark: str = "star"):
+        if mark not in MARKS:
+            mark = "star"
+        with db() as conn:
+            rows = with_extract(conn, conn.execute(
+                """SELECT s.*, a.url, src.name AS src FROM story_marks m JOIN stories s ON s.id=m.story_id
+                   LEFT JOIN articles a ON a.id=s.lead_article_id LEFT JOIN sources src ON src.id=a.source_id
+                   WHERE m.mark=? ORDER BY m.created_at DESC, s.id DESC LIMIT 500""", (mark,)).fetchall())
+            for r in rows:
+                r["title_ja"] = title_ja(conn, r["id"], r["title"])
+            counts = dict(conn.execute("SELECT mark, COUNT(*) FROM story_marks GROUP BY mark").fetchall())
+            return render(request, "marks.html", rows=rows, cur=mark, counts=counts)
 
     # ---------- 確認待ち ----------
     @app.get("/review", response_class=HTMLResponse)
@@ -395,16 +444,21 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             if c:
                 where, params = "AND cs.case_id=?", [c["id"]]
             rows = conn.execute(
-                f"""SELECT s.*, cs.case_id, cs.state, cs.score, cs.reason, c.name AS cname, a.url, a.summary AS feed_summary,
-                      src.name AS src
+                f"""SELECT s.*, cs.case_id, cs.state, cs.score, cs.reason, c.name AS cname, c.definition, a.url, src.name AS src
                     FROM case_stories cs JOIN cases c ON c.id=cs.case_id JOIN stories s ON s.id=cs.story_id
                     LEFT JOIN articles a ON a.id=s.lead_article_id LEFT JOIN sources src ON src.id=a.source_id
-                    WHERE cs.state='pending' {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT 300""",
+                    WHERE cs.state='pending' {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT {REVIEW_LIMIT}""",
                 params).fetchall()
             by_case = conn.execute("""SELECT c.id, c.theme_key, c.name, COUNT(*) AS n FROM case_stories cs
                                       JOIN cases c ON c.id=cs.case_id WHERE cs.state='pending'
                                       GROUP BY c.id ORDER BY c.id""").fetchall()
-            return render(request, "review.html", rows=with_extract(conn, rows), by_case=by_case, cur=c)
+            describe = Describer(conn)
+            items = with_extract(conn, rows)
+            for r in items:
+                r["title_ja"] = title_ja(conn, r["id"], r["title"])
+                r["detail"] = describe(r)
+            total = sum(b["n"] for b in by_case if not c or b["id"] == c["id"])
+            return render(request, "review.html", rows=items, by_case=by_case, cur=c, total=total)
 
     # ---------- 記事群 ----------
     @app.get("/g/{sid}", response_class=HTMLResponse)
@@ -431,7 +485,8 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             # 見出しの変更欄で変える記事: 手で付けた見出しを使っている記事、なければ代表記事
             head = next((a for a in arts if a["id"] == (s["title_article_id"] or s["lead_article_id"])), None)
             return render(request, "group.html", s=s, head=head, links=links, others=[o for o in others if o["id"] not in linked],
-                          ents=ents, ex=latest_extract(conn, sid), arts=arts)
+                          ents=ents, ex=latest_extract(conn, sid), arts=arts,
+                          marks=marks_of(conn, sid))
 
     @app.post("/g/{sid}/split")
     def group_split(sid: int, article_id: int = Form(...)):

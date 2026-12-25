@@ -426,7 +426,7 @@ def main(argv: list[str] | None = None) -> int:
         if st.skipped_reason:
             print(st.skipped_reason)
             return 0
-        print(f"埋め込み {st.embedded}件　分野判定 {st.classified}件　抽出 {st.extracted}件（失敗 {st.errors}）　日英などでまとめた記事群 {st.merged}件　"
+        print(f"埋め込み {st.embedded}件　分野判定 {st.classified}件　抽出 {st.extracted}件　見出しの翻訳 {st.titles}件（失敗 {st.errors}）　日英などでまとめた記事群 {st.merged}件　"
               f"振り分け: 自動 {st.assigned_auto} / 確認待ち {st.assigned_pending}")
         return 0
 

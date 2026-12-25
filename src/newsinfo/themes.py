@@ -296,6 +296,22 @@ def decide(conn: sqlite3.Connection, case_id: int, story_id: int, accept: bool) 
     conn.commit()
 
 
+def undo_decision(conn: sqlite3.Connection, case_id: int, story_id: int) -> bool:
+    """直前の承認・却下を取り消して確認待ちに戻す。戻すものがなければ False."""
+    cur = conn.execute("""UPDATE case_stories SET state='pending', decided_at=NULL
+                          WHERE case_id=? AND story_id=? AND state IN ('accepted','rejected')""", (case_id, story_id))
+    if cur.rowcount:
+        _refresh_last_story(conn, case_id)
+    conn.commit()
+    return bool(cur.rowcount)
+
+
+def _refresh_last_story(conn: sqlite3.Connection, case_id: int) -> None:
+    conn.execute("""UPDATE cases SET last_story_at=(SELECT MAX(s.last_published_at) FROM case_stories cs
+                      JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=cases.id
+                      AND cs.state IN ('auto','accepted')) WHERE id=?""", (case_id,))
+
+
 class DuplicateCase(ValueError):
     """同じテーマに同じ名前の事案（終了したものを除く）が既にある."""
 
@@ -364,9 +380,7 @@ def update_case(conn: sqlite3.Connection, case_id: int, keywords: list[str], exc
            UNION SELECT story_id FROM case_stories WHERE case_id=? AND state IN ('auto','pending')""",
         (since, case_id))]
     st = assign_cases(conn, story_ids=ids, case_ids=[case_id])
-    conn.execute("""UPDATE cases SET last_story_at=(SELECT MAX(s.last_published_at) FROM case_stories cs
-                      JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=cases.id
-                      AND cs.state IN ('auto','accepted')) WHERE id=?""", (case_id,))
+    _refresh_last_story(conn, case_id)
     conn.commit()
     return st
 

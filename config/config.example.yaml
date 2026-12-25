@@ -29,6 +29,7 @@ llm:
   max_items: 100           # 1回の抽出の上限（溢れた分は次回）
   max_embeds: 500          # 1回の埋め込みの上限
   max_classify: 300        # 1回の分野判定の上限（直近7日の全記事群。categories: を使うテーマ用）
+  max_titles: 300          # 1回に日本語に訳す英語の見出しの上限（確認待ちと印の付いた記事群）
 
 # 日次まとめ（newsinfo digest --send）。送り先は newsinfo.env の環境変数で設定する。
 notify:

@@ -1,9 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import title_form %}
+{% from "_macros.html" import mark_buttons, title_form %}
 {% block title %}記事群 {{ s.id }}{% endblock %}
 {% block body %}
 <h1>{{ s.title or "(見出しなし)" }} <span class="muted">記事群 {{ s.id }}</span></h1>
 <p class="muted">{{ s.first_published_at | dt("full") }} 〜 {{ s.last_published_at | dt("full") }}　記事 {{ s.n_articles }} 本 / 情報源 {{ s.n_sources }}</p>
+<p>{{ mark_buttons(s.id, marks, "/g/%d"|format(s.id)) }}</p>
 {% if head %}{{ title_form(head, "/g/%d"|format(s.id), s.title) }}{% endif %}
 
 <div class="grid2">
