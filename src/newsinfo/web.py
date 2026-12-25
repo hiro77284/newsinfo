@@ -33,6 +33,7 @@ from .db import connect, open_db
 from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords
 from .manual import PLATFORMS, add_sns_post, add_url, capture
 from .pipeline import tag_new_stories
+from .store import latest_version
 from .stories import assign_stories, split_article
 from .themes import DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case, update_case
 
@@ -43,6 +44,7 @@ STATE_JA = {"auto": "自動", "pending": "確認待ち", "accepted": "承認", "
 MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み", "split": "分割"}
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
+ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録"}
 DAYS_CHOICES = (1, 3, 7, 30, 90)
 MAX_CAPTURE_BYTES = 30 * 1024 * 1024   # 拡張から受け取る1件の上限（拡張側は HTML 20MB まで）
 CAPTURE_FETCH_TIMEOUT = 15             # URL だけ送られたときの本文取得の上限（秒）。拡張は 30 秒で待つのをやめる
@@ -119,7 +121,8 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                            "day": "%m/%d（%a）"}[style])
 
     tpl.env.filters["dt"] = fmt
-    tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, DAYS_CHOICES=DAYS_CHOICES)
+    tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, ORIGIN_JA=ORIGIN_JA,
+                           DAYS_CHOICES=DAYS_CHOICES)
 
     @contextmanager
     def db():
@@ -418,7 +421,10 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                                      ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
             ents = conn.execute("""SELECT w.* FROM story_entities se JOIN watch_entities w ON w.id=se.entity_id
                                    WHERE se.story_id=? ORDER BY w.type, w.id""", (sid,)).fetchall()
-            arts = conn.execute("""SELECT a.*, src.name AS src FROM articles a LEFT JOIN sources src ON src.id=a.source_id
+            arts = conn.execute("""SELECT a.*, src.name AS src,
+                                     (SELECT v.chars FROM article_versions v WHERE v.article_id=a.id
+                                      ORDER BY v.id DESC LIMIT 1) AS chars
+                                   FROM articles a LEFT JOIN sources src ON src.id=a.source_id
                                    WHERE a.story_id=? ORDER BY COALESCE(a.published_at, a.first_seen_at)""",
                                 (sid,)).fetchall()
             return render(request, "group.html", s=s, links=links, others=[o for o in others if o["id"] not in linked],
@@ -434,6 +440,26 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             tag_new_stories(conn)
             assign_cases(conn)
         return back(f"/g/{new}", f"記事 {article_id} を記事群 {sid} から外しました（以後、埋め込みでまとめ直しません）")
+
+    # ---------- 記事の本文 ----------
+    @app.get("/a/{aid}", response_class=HTMLResponse)
+    def article_page(request: Request, aid: int, v: int | None = None):
+        """保存した本文を表示する。v は版の番号（省略時は最新）."""
+        with db() as conn:
+            a = conn.execute("""SELECT a.*, src.name AS src FROM articles a LEFT JOIN sources src ON src.id=a.source_id
+                                WHERE a.id=?""", (aid,)).fetchone()
+            if not a:
+                return PlainTextResponse("記事が見つかりません", status_code=404)
+            versions = conn.execute("""SELECT id, fetched_at, origin, chars FROM article_versions
+                                       WHERE article_id=? ORDER BY id DESC""", (aid,)).fetchall()
+            if v is None:
+                ver = latest_version(conn, aid)
+            else:
+                ver = conn.execute("SELECT * FROM article_versions WHERE id=? AND article_id=?", (v, aid)).fetchone()
+                if not ver:
+                    return PlainTextResponse("この版は見つかりません", status_code=404)
+            sns = conn.execute("SELECT * FROM sns_posts WHERE article_id=?", (aid,)).fetchone()
+            return render(request, "article.html", a=a, ver=ver, versions=versions, sns=sns)
 
     # ---------- 検索 ----------
     @app.get("/search", response_class=HTMLResponse)

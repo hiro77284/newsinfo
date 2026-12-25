@@ -61,11 +61,12 @@
     <td class="muted" style="white-space:nowrap">{{ (a.published_at or a.first_seen_at) | dt }}</td>
     <td>{{ a.src or a.source_id or "-" }}</td>
     <td>{% if a.id == s.lead_article_id %}★ {% endif %}{% if a.url.startswith("manual:") %}{{ a.title or "(見出しなし)" }}{% else %}<a href="{{ a.url }}" target="_blank" rel="noopener noreferrer">{{ a.title or a.url }}</a>{% endif %}
+      {% if a.chars %}<div><a href="/a/{{ a.id }}">本文を読む</a> <span class="muted">{{ "{:,}".format(a.chars) }}字</span></div>{% endif %}
       {% if a.summary %}<div class="muted">{{ a.summary[:200] }}</div>{% endif %}</td>
     <td class="muted">{{ STATUS_JA.get(a.status, a.status) }}{% if a.story_match in MATCH_JA %}<br>{{ MATCH_JA[a.story_match] }}{% endif %}</td>
     <td>{% if arts|length > 1 %}<form method="post" action="/g/{{ s.id }}/split" class="inline"><input type="hidden" name="article_id" value="{{ a.id }}"><button class="sub" title="この記事だけ別の記事群にする">外す</button></form>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
-<p class="muted">★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。</p>
+<p class="muted">見出しは元のサイトを、「本文を読む」は保存した本文を開きます。★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。</p>
 {% endblock %}
