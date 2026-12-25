@@ -28,8 +28,8 @@ PROMPT_VERSION = "v1"
 
 # 分野（広いテーマを categories: で指定するときに使う）。変えるときは CLASSIFY_VERSION を上げる
 CATEGORIES = ["国際政治", "国内政治", "経済・企業", "安全保障・軍事", "社会・事件", "科学・技術",
-              "教育・文化", "環境・災害", "健康・医療", "スポーツ・芸能", "その他"]
-CLASSIFY_VERSION = "c1"
+              "教育・文化", "歴史・考古", "環境・災害", "健康・医療", "スポーツ・芸能", "その他"]
+CLASSIFY_VERSION = "c2"
 CLASSIFY_SCHEMA = {
     "type": "object",
     "properties": {"categories": {"type": "array", "items": {"type": "string", "enum": CATEGORIES},
@@ -40,6 +40,9 @@ CLASSIFY_SYSTEM = (
     "報道記事の見出しと冒頭を読み、分野を JSON で返してください。categories は次の中から1つ、"
     "主題が2つにまたがるときだけ2つ: " + "、".join(CATEGORIES) + "。"
     "国際政治は外交・他国の政治・国際機関・紛争の交渉など。他国の戦闘そのものは安全保障・軍事。"
+    "歴史・考古は、過去の時代の出来事・人物・史料・遺跡・出土品の調査や研究、新しい発見や学説など。"
+    "歴史認識をめぐる外交は国際政治、学校の歴史教育や芸術・文化の催しは教育・文化、"
+    "最近の事件の捜査や裁判は社会・事件。IT などの技術は科学・技術。"
 )
 CLASSIFY_INPUT_CHARS = 600
 
