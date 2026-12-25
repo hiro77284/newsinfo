@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .config import load_config
 from .db import connect
-from .feeds import SitemapIndex, parse_any
+from .feeds import SitemapIndex, parse_any, split_skipped
 from .manual import PLATFORMS, add_sns_post, add_url
 from .rawstore import RawStore
 from .runner import CollectStats, DomainThrottle, collect_feeds, fetch_bodies, make_client
@@ -505,12 +505,14 @@ def check_sources(cfg, only: list[str] | None) -> int:
                     if isinstance(res, SitemapIndex):
                         print(f"○ {label}: サイトマップのインデックス（子 {len(res.urls)} 件） 先頭: {res.urls[:1]}")
                         continue
+                    res, n_skip = split_skipped(res, fd.options)
+                    skipped = f"（ほかに取り込まないもの {n_skip}件）" if n_skip else ""
                     latest = max((i.published_at or "" for i in res), default="")
                     first = res[0].title if res else "-"
                     old = latest and latest < (datetime.now(timezone.utc) - timedelta(days=cfg.max_age_days)).isoformat()
                     mark = "△" if old else "○"
                     note = f"　※最新の記事が {cfg.max_age_days} 日より前です。更新が止まったフィードかもしれません" if old else ""
-                    print(f"{mark} {label}: {len(res)}件　最新 {latest or '-'}　例: {first}{note}")
+                    print(f"{mark} {label}: {len(res)}件{skipped}　最新 {latest or '-'}　例: {first}{note}")
                     if old:
                         bad += 1
                 except Exception as e:  # 確認用なので種類を問わず表示して続ける

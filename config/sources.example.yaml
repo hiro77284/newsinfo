@@ -14,6 +14,7 @@
 #   feeds        type: rss（RSS/Atom/RDF を自動判別）/ sitemap（ニュースサイトマップ）/ links（一覧ページ）
 #                links は RSS がないサイト用。一覧ページの HTML から link_pattern（正規表現）に合うリンクを記事とみなす。
 #                date_pattern に名前付きグループ (?P<date>YYYYMMDD) を書くと、URL から公開日を取る
+#                skip_urls（正規表現の一覧）に合う URL の記事は、見出しも含めて取り込まない（短い速報など）
 #   exclude_urls 本文を取りに行かない URL の正規表現（動画ページなど）。見出し・URL だけ残す
 #
 # 「要確認」のフィードは 2026-12 時点で提供状況を確かめられていないもの。
@@ -90,7 +91,10 @@ sources:
     fetch: {interval: 1h, body: false}
     notes: RSS（/feed/）は robots.txt で自動取得を断っていて 403 になるので使わない。robots.txt に載っているニュースサイトマップから見出し・URL・日時だけを取る（2026-12-25 確認）
     feeds:
-      - {url: "https://www.timesofisrael.com/news-sitemap.xml", type: sitemap, label: News sitemap}
+      - url: "https://www.timesofisrael.com/news-sitemap.xml"
+        type: sitemap
+        label: News sitemap
+        skip_urls: ["/liveblog_entry/"]   # 短いライブ速報（全体の約6割）。1日分をまとめたページは残る
 
   - id: mainichi
     name: 毎日新聞

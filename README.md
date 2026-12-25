@@ -168,6 +168,7 @@ sudo systemctl enable --now newsinfo-collect.timer
 
 - タイマーは毎時 50 分に動く（secinfo の収集と時刻をずらしている）。情報源ごとの取得間隔は `sources.yaml` の `fetch.interval` で決まり、間隔が来ていないフィードは取りに行かない。
 - `install.sh` は既存の `/etc/newsinfo/*.yaml` を上書きしない（`themes.yaml` はなければ例をコピーする）。台帳の変更は手で反映する。
+- フィードに `skip_urls`（URL の正規表現の一覧）を書くと、合う記事は見出しも含めて取り込まない（The Times of Israel のライブ速報など）。すでに取り込んだ記事は消えない。
 
 ### 初期の情報源について
 

@@ -23,6 +23,24 @@ def test_sources_lookup(conn, cfg):
     assert conn.execute("SELECT auto FROM sources WHERE id='auto:example.co.jp'").fetchone()[0] == 1
 
 
+def test_skip_urls(conn, cfg):
+    """skip_urls に当たる記事は見出しも登録しない."""
+    import pytest
+    text = cfg.sources_file.read_text(encoding="utf-8")
+    feed = 'rss.xml", label: World}'
+    cfg.sources_file.write_text(text.replace(feed, 'rss.xml", label: World, skip_urls: ["/news/videos/"]}'), encoding="utf-8")
+    setup(conn, cfg)
+    client, _ = mock_client({BBC_FEED: fixture("rss2.xml")})
+    collect_feeds(conn, cfg, client, DomainThrottle(0), CollectStats(), source_ids=["bbc"])
+    urls = [r["url"] for r in conn.execute("SELECT url FROM articles")]
+    assert "https://bbc.com/news/articles/abc123" in urls
+    assert not any("/news/videos/" in u for u in urls)
+
+    cfg.sources_file.write_text(text.replace(feed, 'rss.xml", label: World, skip_urls: ["("]}'), encoding="utf-8")
+    with pytest.raises(ValueError, match="skip_urls"):
+        load_sources(cfg.sources_file)
+
+
 def test_collect_and_bodies(conn, cfg):
     setup(conn, cfg)
     client, calls = mock_client({
