@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>newsinfo に送る</title><link rel="stylesheet" href="style.css"></head>
+<body class="popup">
+  <div id="title" class="title"></div>
+  <div id="url" class="muted url"></div>
+  <div class="row">
+    <button id="save" class="main">このページを保存</button>
+    <button id="send-url" class="sub">URL だけ送る</button>
+  </div>
+  <div id="result" class="result" role="status" hidden></div>
+  <fieldset>
+    <legend>テーマ・事案（選ばなくても自動で振り分け）</legend>
+    <div id="cases" class="muted">読み込み中…</div>
+  </fieldset>
+  <p style="margin:8px 0 0;text-align:right"><button id="options" class="link">設定</button></p>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

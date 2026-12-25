@@ -167,6 +167,15 @@ def _refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
          len({r["source_id"] for r in rows}), now_iso(), story_id))
 
 
+def refresh_after_body(conn: sqlite3.Connection, story_id: int, article_id: int) -> None:
+    """記事群に入ったあとで本文が届いた（見出しだけの購読記事の全文など）ときに、振り分けと LLM の抽出をやり直させる."""
+    _refresh_story(conn, story_id)
+    conn.execute("UPDATE stories SET matched_at=NULL WHERE id=?", (story_id,))
+    lead = conn.execute("SELECT lead_article_id FROM stories WHERE id=?", (story_id,)).fetchone()
+    if lead and lead["lead_article_id"] == article_id:   # 要旨は代表記事から作るので、次の newsinfo llm で作り直す
+        conn.execute("DELETE FROM llm_results WHERE story_id=? AND task='extract'", (story_id,))
+
+
 def story_text(conn: sqlite3.Connection, story_id: int, limit: int = 4000) -> tuple[str, str]:
     """振り分け用に (見出し, 本文または説明文) を返す。代表記事を優先し、本文がなければ他の記事で補う."""
     st = conn.execute("SELECT * FROM stories WHERE id=?", (story_id,)).fetchone()

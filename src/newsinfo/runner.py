@@ -214,24 +214,33 @@ def fetch_one_body(conn, cfg, client, throttle, stats, raw, a) -> None:
 
 def save_page(conn, cfg: Config, raw: RawStore, a, content: bytes, content_type: str | None,
               origin: str, stats: CollectStats | None = None) -> str:
-    """取得（または送られてきた）HTML を保存して本文を抽出し、記事の状態を更新する。新しい状態を返す."""
+    """取得（または送られてきた）HTML を保存して本文を抽出し、記事の状態を更新する。新しい状態を返す.
+
+    ブラウザから送られたもの（origin=browser）は、本文を取り出せない・既にある全文より短い（ログインが切れて
+    いたなど）ときに、いまの状態と本文を変えずに 'kept' を返す。
+    """
+    keep = origin == "browser" and a["status"] in ("ok", "partial", "headline")
     rel, _ = raw.save(a["source_id"] or "unknown", content, "html")
     html_text = ex.decode_html(content, content_type)
     try:
         x = ex.extract(html_text, a["url"])
     except Exception as e:  # 抽出ライブラリの想定外の例外で収集全体を止めない
         log.exception("本文抽出に失敗: %s", a["url"])
+        if keep:
+            return "kept"
         _fail(conn, a, f"抽出失敗: {e}"[:300])
         if stats:
             stats.bodies_failed += 1
         return "failed"
+    status = "ok" if len(x.body) >= cfg.min_body_chars else "partial"
+    if keep and (not x.body or (a["status"] == "ok" and status != "ok")):
+        return "kept"
     if not x.body:
         _fail(conn, a, "本文が見つからない")
         if stats:
             stats.bodies_failed += 1
         return "failed"
     add_version(conn, a["id"], body=x.body, origin=origin, title=x.title, raw_path=rel)
-    status = "ok" if len(x.body) >= cfg.min_body_chars else "partial"
     canonical = canon_url(x.canonical_url) if x.canonical_url else None
     if canonical == a["url"]:
         canonical = None

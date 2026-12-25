@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "newsinfo に送る",
+  "version": "1.0.0",
+  "description": "表示中の記事を、自分の newsinfo サーバに保存します（個人用）。",
+  "minimum_chrome_version": "127",
+  "permissions": ["activeTab", "scripting", "contextMenus", "storage", "notifications"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_popup": "popup.html", "default_title": "newsinfo に送る" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
+}

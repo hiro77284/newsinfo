@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>newsinfo に送る - 設定</title><link rel="stylesheet" href="style.css"></head>
+<body class="options">
+  <h1>newsinfo に送る - 設定</h1>
+  <form id="form">
+    <label class="field">newsinfo のアドレス
+      <input id="server" required placeholder="http://192.168.x.x:8766" autocomplete="off" spellcheck="false">
+      <span class="muted">ブラウザで newsinfo を開くときのアドレス。SSH のポート転送を使っているなら http://localhost:8766</span>
+    </label>
+    <label class="field">トークン
+      <input id="token" type="password" required autocomplete="off">
+      <span class="muted">サーバの /etc/newsinfo/newsinfo.env に書いた NEWSINFO_CAPTURE_TOKEN の値</span>
+    </label>
+    <button id="submit">保存して接続を確認</button>
+  </form>
+  <div id="result" class="result" role="status" hidden></div>
+  <p class="muted">押すと、このサーバへの接続の許可を Chrome が確認します。トークンはこの PC の Chrome の中だけに保存します。
+    http:// の通信は暗号化されないので、家庭内 LAN か SSH のポート転送で使ってください。</p>
+  <script type="module" src="options.js"></script>
+</body>
+</html>

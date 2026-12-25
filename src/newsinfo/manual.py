@@ -1,15 +1,18 @@
 """手動投入: URL の登録（ブラウザから送られた HTML を含む）と SNS 投稿の貼り付け."""
 from __future__ import annotations
 
+import re
 import shutil
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
 from .rawstore import RawStore
-from .runner import CollectStats, DomainThrottle, fetch_one_body, save_page
+from .runner import CollectStats, DomainThrottle, exclude_patterns, fetch_one_body, save_page
 from .sources import ensure_sns_source, resolve_source
-from .store import add_version, get_article_id, insert_article
+from .store import add_version, get_article_id, insert_article, latest_version
+from .stories import refresh_after_body
 from .urls import canon_url
 from .util import now_iso, parse_date, sha256
 
@@ -27,6 +30,7 @@ def add_url(conn: sqlite3.Connection, cfg: Config, url: str, *, html: bytes | No
     raw = RawStore(cfg.raw_dir)
     if html is not None:
         status = save_page(conn, cfg, raw, a, html, None, origin="browser")
+        status = a["status"] if status == "kept" else status
     elif fetch and client is not None:
         stats = CollectStats()
         fetch_one_body(conn, cfg, client, DomainThrottle(0), stats, raw, a)
@@ -35,6 +39,52 @@ def add_url(conn: sqlite3.Connection, cfg: Config, url: str, *, html: bytes | No
         status = a["status"]
     conn.commit()
     return aid, status
+
+
+@dataclass
+class Captured:
+    article_id: int
+    status: str
+    new: bool        # 初めて登録した記事か
+    saved: bool      # 送られた HTML から本文を保存したか
+    chars: int       # いま保存してある本文の文字数
+
+
+def capture(conn: sqlite3.Connection, cfg: Config, url: str, *, title: str | None = None, html: str | None = None,
+            client=None) -> Captured:
+    """Chrome 拡張から送られたページを登録する。html がなければ URL だけの登録.
+
+    - html は表示中の DOM を文字列にしたもの。元のページの文字コードの宣言が残っていても UTF-8 として扱う。
+    - URL だけのときは、本文がまだない記事に限り、台帳で本文を取りに行く情報源ならその場で取得する。
+    """
+    if not re.match(r"https?://[^/\s]+", url.strip(), re.I):
+        raise ValueError("http:// か https:// で始まるページだけ登録できます")
+    url = canon_url(url)
+    sid = resolve_source(conn, url)
+    fetch_body = conn.execute("SELECT fetch_body FROM sources WHERE id=?", (sid,)).fetchone()["fetch_body"]
+    auto_body = bool(fetch_body) and not any(p.search(url) for p in exclude_patterns(conn, sid))
+    aid, new = insert_article(conn, url=url, source_id=sid, origin="browser" if html else "manual",
+                              status="pending" if auto_body else "headline")
+    a = conn.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
+    before = latest_version(conn, aid)
+    raw = RawStore(cfg.raw_dir)
+    saved = False
+    if html and a["kind"] != "sns_post":     # 貼り付けた SNS 投稿の本文は、ページの HTML で置き換えない
+        status = save_page(conn, cfg, raw, a, html.encode("utf-8"), "text/html; charset=utf-8",
+                           origin="browser")
+        saved = status in ("ok", "partial")
+    elif not html and auto_body and client is not None and a["status"] in ("pending", "failed"):
+        fetch_one_body(conn, cfg, client, DomainThrottle(0), CollectStats(), raw, a)
+    if title and title.strip():
+        # ページのタイトルには媒体名などが付くので、フィードや本文から見出しが得られなかったときだけ使う
+        conn.execute("UPDATE articles SET title=? WHERE id=? AND title IS NULL",
+                     (title.strip()[:300], aid))
+    v = latest_version(conn, aid)
+    status = conn.execute("SELECT status FROM articles WHERE id=?", (aid,)).fetchone()["status"]
+    if a["story_id"] and v and v["id"] != (before["id"] if before else None):
+        refresh_after_body(conn, a["story_id"], aid)
+    conn.commit()
+    return Captured(aid, status, new, saved, v["chars"] if v else 0)
 
 
 def add_sns_post(conn: sqlite3.Connection, cfg: Config, *, platform: str, author_name: str, body: str,
