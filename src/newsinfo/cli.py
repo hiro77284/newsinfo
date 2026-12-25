@@ -288,7 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         for r in conn.execute(" ".join(q), params).fetchall():
             print(f"{r['id']:>6} {local(r['published_at'] or r['first_seen_at'])} "
                   f"[{STATUS_JA.get(r['status'], r['status'])}] {(r['src'] or r['source_id'] or '-')[:16]:<16} "
-                  f"{r['title'] or r['url']}")
+                  f"{r['title_user'] or r['title'] or r['url']}")
         return 0
 
     if args.cmd == "show":
@@ -297,7 +297,9 @@ def main(argv: list[str] | None = None) -> int:
         if not r:
             print("見つかりません", file=sys.stderr)
             return 1
-        print(f"# {r['title'] or '(見出しなし)'}")
+        print(f"# {r['title_user'] or r['title'] or '(見出しなし)'}")
+        if r["title_user"]:
+            print(f"元の見出し: {r['title'] or '(見出しなし)'}")
         print(f"URL: {r['url']}")
         if r["canonical_url"]:
             print(f"正規 URL: {r['canonical_url']}")

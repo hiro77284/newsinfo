@@ -34,7 +34,7 @@ from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, sugge
 from .manual import PLATFORMS, add_sns_post, add_url, capture
 from .pipeline import tag_new_stories
 from .store import latest_version
-from .stories import assign_stories, split_article
+from .stories import TITLE_MAX, assign_stories, set_title, split_article
 from .themes import DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case, update_case
 
 log = logging.getLogger(__name__)
@@ -122,7 +122,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     tpl.env.filters["dt"] = fmt
     tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, ORIGIN_JA=ORIGIN_JA,
-                           DAYS_CHOICES=DAYS_CHOICES)
+                           DAYS_CHOICES=DAYS_CHOICES, TITLE_MAX=TITLE_MAX)
 
     @contextmanager
     def db():
@@ -427,7 +427,9 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                                    FROM articles a LEFT JOIN sources src ON src.id=a.source_id
                                    WHERE a.story_id=? ORDER BY COALESCE(a.published_at, a.first_seen_at)""",
                                 (sid,)).fetchall()
-            return render(request, "group.html", s=s, links=links, others=[o for o in others if o["id"] not in linked],
+            # 見出しの変更欄で変える記事: 手で付けた見出しを使っている記事、なければ代表記事
+            head = next((a for a in arts if a["id"] == (s["title_article_id"] or s["lead_article_id"])), None)
+            return render(request, "group.html", s=s, head=head, links=links, others=[o for o in others if o["id"] not in linked],
                           ents=ents, ex=latest_extract(conn, sid), arts=arts)
 
     @app.post("/g/{sid}/split")
@@ -461,6 +463,17 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             sns = conn.execute("SELECT * FROM sns_posts WHERE article_id=?", (aid,)).fetchone()
             return render(request, "article.html", a=a, ver=ver, versions=versions, sns=sns)
 
+    @app.post("/a/{aid}/title")
+    def article_title(aid: int, title: str = Form(""), reset: int = Form(0), ret: str = Form("")):
+        """見出しを手で変える。reset=1 なら元の見出しに戻す."""
+        dest = _safe_ret(ret, f"/a/{aid}")
+        with db() as conn:
+            try:
+                new = set_title(conn, aid, None if reset else title)
+            except ValueError as e:
+                return back(dest, f"エラー: {e}")
+        return back(dest, "見出しを変えました" if new else "元の見出しにしました")
+
     # ---------- 検索 ----------
     @app.get("/search", response_class=HTMLResponse)
     def search(request: Request, q: str = "", days: int = 30):
@@ -472,8 +485,8 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                     """SELECT s.*, a.url, src.name AS src FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
                        LEFT JOIN sources src ON src.id=a.source_id
                        WHERE s.last_published_at >= ? AND s.id IN (SELECT story_id FROM articles
-                             WHERE title LIKE ? OR summary LIKE ?)
-                       ORDER BY s.first_published_at DESC LIMIT 200""", (_since(days), like, like)).fetchall()
+                             WHERE title LIKE ? OR title_user LIKE ? OR summary LIKE ?)
+                       ORDER BY s.first_published_at DESC LIMIT 200""", (_since(days), like, like, like)).fetchall()
             return render(request, "search.html", rows=with_extract(conn, rows), q=q, days=days)
 
     # ---------- 手動登録 ----------

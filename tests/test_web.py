@@ -11,11 +11,12 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
+from newsinfo.digest import build_digest  # noqa: E402
 from newsinfo.sources import load_sources, sync_sources  # noqa: E402
-from newsinfo.store import add_version  # noqa: E402
-from newsinfo.stories import assign_stories  # noqa: E402
+from newsinfo.store import add_version, insert_article  # noqa: E402
+from newsinfo.stories import _merge, _refresh_story, assign_stories, split_article  # noqa: E402
 from newsinfo.themes import ThemeDef, assign_cases, sync_themes  # noqa: E402
-from newsinfo.web import _words, create_app  # noqa: E402
+from newsinfo.web import _words, create_app, reassign  # noqa: E402
 
 from test_step2 import BODY_EU, BODY_OTHER, art, story_of  # noqa: E402
 from test_step3 import BODY_EN  # noqa: E402
@@ -345,3 +346,70 @@ def test_delete_case(web, conn):
     assert count("cases", f"id={cid}") == count("case_stories", f"case_id={cid}") == 0
     assert count("stories", "1") == n_stories and count("case_stories", f"case_id={keep}") == 1
     assert "見つかりません" in c.post(f"/c/{cid}/delete", data={"created_at": token}).text
+
+
+def test_change_title(web, conn, cfg):
+    c, ids = web
+    aid, sid = ids["eu"], story_of(conn, ids["eu"])
+    before = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
+    links = [tuple(r) for r in conn.execute("SELECT * FROM case_stories ORDER BY case_id, story_id")]
+    r = c.post(f"/a/{aid}/title", data={"title": "  手で付けた\n見出し ", "ret": f"/g/{sid}"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith(f"/g/{sid}?")
+    # 記事群・記事・一覧・検索・日次まとめに出る。元の見出しも見える
+    for url in (f"/g/{sid}", f"/a/{aid}"):
+        t = c.get(url).text
+        assert "<h1>手で付けた 見出し" in t and "元の見出し: EU agrees sanctions on Russia" in t
+    assert "手で付けた 見出し" in c.get("/c/eu?days=1").text
+    assert "手で付けた 見出し" in c.get("/search?q=手で付けた").text
+    assert "手で付けた 見出し" in c.get("/search?q=agrees").text
+    assert "手で付けた 見出し" in build_digest(conn)[1]
+    # 元の見出し・照合用のキー・振り分けは変わらない
+    s = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
+    assert (s["title_key"], s["updated_at"]) == (before["title_key"], before["updated_at"])
+    assert conn.execute("SELECT title FROM articles WHERE id=?", (aid,)).fetchone()[0] == "EU agrees sanctions on Russia"
+    reassign(conn)
+    assert [tuple(r) for r in conn.execute("SELECT * FROM case_stories ORDER BY case_id, story_id")] == links
+    # 空・長すぎは変えない。見出しは文字として出す
+    for bad in ("  ", "あ" * 301):
+        r = c.post(f"/a/{aid}/title", data={"title": bad})
+        assert "エラー" in r.text and "<h1>手で付けた 見出し" in r.text
+    assert "<b>x</b>" not in c.post(f"/a/{aid}/title", data={"title": "<b>x</b>"}).text
+    # 元に戻す（ボタン・元と同じ見出し）
+    c.post(f"/a/{aid}/title", data={"title": "無視される", "reset": "1"})
+    assert conn.execute("SELECT title, title_article_id FROM stories WHERE id=?", (sid,)).fetchone()[:] == (
+        "EU agrees sanctions on Russia", None)
+    c.post(f"/a/{aid}/title", data={"title": "EU agrees sanctions on Russia"})
+    assert conn.execute("SELECT title_user FROM articles WHERE id=?", (aid,)).fetchone()[0] is None
+    assert "エラー" in c.post("/a/99999/title", data={"title": "x", "ret": "/"}).text
+
+
+def test_changed_title_survives_regroup(web, conn):
+    """代表記事の入れ替わり・まとめ・分割・取り込み直しのあとも、手で付けた見出しを使う."""
+    c, ids = web
+    a, b = ids["ja"], ids["other"]
+    sa, sb = story_of(conn, a), story_of(conn, b)
+
+    def title(sid):
+        return conn.execute("SELECT title FROM stories WHERE id=?", (sid,)).fetchone()[0]
+
+    c.post(f"/a/{a}/title", data={"title": "手の見出し"})
+    keep, drop = sorted((sa, sb))
+    _merge(conn, keep, drop)
+    conn.execute("UPDATE sources SET primary_src=(id=(SELECT source_id FROM articles WHERE id=?))", (b,))
+    _refresh_story(conn, keep)
+    conn.commit()
+    assert conn.execute("SELECT lead_article_id FROM stories WHERE id=?", (keep,)).fetchone()[0] == b
+    assert title(keep) == "手の見出し"
+    # 代表でない記事の見出しだけを変えても記事群の見出しは変わらず、代表記事を変えると変わる
+    c.post(f"/a/{a}/title", data={"reset": "1"})
+    assert title(keep) == "Fukuoka prosecutors"
+    c.post(f"/a/{a}/title", data={"title": "手の見出し"})
+    assert title(keep) == "Fukuoka prosecutors"
+    c.post(f"/a/{b}/title", data={"title": "福岡の件"})
+    assert title(keep) == "福岡の件"
+    new = split_article(conn, a)
+    assert (title(keep), title(new)) == ("福岡の件", "手の見出し")
+    insert_article(conn, url="https://bbc.com/news/fukuoka", source_id="bbc", origin="feed", title="Updated")
+    _refresh_story(conn, keep)
+    conn.commit()
+    assert title(keep) == "福岡の件"
