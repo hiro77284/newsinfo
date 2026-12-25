@@ -143,6 +143,13 @@ def parse_links(content: bytes, base_url: str, link_pattern: str, date_pattern: 
     return items
 
 
+def split_skipped(items: list[FeedItem], options: dict | None) -> tuple[list[FeedItem], int]:
+    """フィードの skip_urls（正規表現）に当たる記事を除き、(残り, 除いた件数) を返す."""
+    pats = [re.compile(p) for p in (options or {}).get("skip_urls") or []]
+    kept = [i for i in items if not any(p.search(i.url) for p in pats)]
+    return kept, len(items) - len(kept)
+
+
 def parse_any(content: bytes, type_: str, url: str, options: dict | None = None):
     """フィードの種類に応じて解析する。sitemap のインデックスなら SitemapIndex を返す."""
     if type_ == "sitemap":

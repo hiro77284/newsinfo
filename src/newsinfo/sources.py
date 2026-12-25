@@ -22,7 +22,7 @@ class FeedDef:
     type: str = "rss"          # rss（RSS/Atom/RDF 自動判別）/ sitemap（ニュースサイトマップ）/ links（一覧ページ）
     label: str | None = None
     enabled: bool = True
-    options: dict = field(default_factory=dict)   # links の link_pattern / date_pattern
+    options: dict = field(default_factory=dict)   # links の link_pattern / date_pattern、skip_urls
 
 
 @dataclass
@@ -91,6 +91,9 @@ def load_sources(path: Path) -> list[SourceDef]:
                     re.compile(v)
                 except re.error as e:
                     raise ValueError(f"{sid}: {k} の正規表現が不正です: {v!r}（{e}）") from e
+            skip = _patterns(sid, fd.get("skip_urls"), "skip_urls")
+            if skip:
+                opts["skip_urls"] = skip
             feeds.append(FeedDef(url=fd["url"], type=typ, label=fd.get("label"),
                                  enabled=bool(fd.get("enabled", True)), options=opts))
         out.append(SourceDef(
@@ -107,13 +110,13 @@ def load_sources(path: Path) -> list[SourceDef]:
     return out
 
 
-def _patterns(sid: str, v) -> list[str]:
+def _patterns(sid: str, v, key: str = "exclude_urls") -> list[str]:
     out = []
-    for p in v or []:
+    for p in [v] if isinstance(v, str) else v or []:
         try:
             re.compile(p)
         except re.error as e:
-            raise ValueError(f"{sid}: exclude_urls の正規表現が不正です: {p!r}（{e}）") from e
+            raise ValueError(f"{sid}: {key} の正規表現が不正です: {p!r}（{e}）") from e
         out.append(p)
     return out
 

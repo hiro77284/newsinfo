@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS feeds (
   source_id TEXT NOT NULL REFERENCES sources(id),
   type TEXT NOT NULL DEFAULT 'rss',      -- rss / sitemap / links
   label TEXT,
-  options TEXT,                          -- JSON: links の link_pattern / date_pattern
+  options TEXT,                          -- JSON: links の link_pattern / date_pattern、skip_urls
   enabled INTEGER NOT NULL DEFAULT 1,
   etag TEXT,
   last_modified TEXT,

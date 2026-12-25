@@ -13,7 +13,7 @@ import httpx
 
 from . import extract as ex
 from .config import Config
-from .feeds import FeedParseError, SitemapIndex, parse_any, parse_sitemap
+from .feeds import FeedParseError, SitemapIndex, parse_any, parse_sitemap, split_skipped
 from .httpclient import HttpClient
 from .rawstore import RawStore
 from .sources import lookup_source
@@ -112,7 +112,8 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
             continue
         n_new = n_old = n_future = 0
         excludes = exclude_patterns(conn, f["source_id"])
-        for it in items:
+        kept, n_skip = split_skipped(items, json.loads(f["options"]) if f["options"] else None)
+        for it in kept:
             if not it.url:
                 continue
             if it.published_at and it.published_at < cutoff:
@@ -137,7 +138,8 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
                           etag=?, last_modified=? WHERE url=?""",
                      (now_iso(), now_iso(), len(items), etag, lastmod, f["url"]))
         conn.commit()
-        log.info("%s %s: %d件（新規 %d%s%s）", f["source_id"], f["label"] or f["url"], len(items), n_new,
+        log.info("%s %s: %d件（新規 %d%s%s%s）", f["source_id"], f["label"] or f["url"], len(items), n_new,
+                 f"、取り込まないもの {n_skip}" if n_skip else "",
                  f"、{cfg.max_age_days}日より古いもの {n_old}" if n_old else "",
                  f"、未来の日時 {n_future}（見つけた時刻で登録）" if n_future else "")
 
