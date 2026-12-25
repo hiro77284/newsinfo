@@ -46,6 +46,9 @@ STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭
              "failed": "取得失敗", "deleted": "削除済み"}
 ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録"}
 DAYS_CHOICES = (1, 3, 7, 30, 90)
+FONT_SIZES = {"small": ("小", 0.9), "normal": ("標準", 1), "large": ("大", 1.2), "xlarge": ("特大", 1.4)}   # 表示名と倍率
+FONT_COOKIE = "newsinfo_font"
+FONT_COOKIE_AGE = 400 * 86400          # Chrome が認める上限（秒）
 MAX_CAPTURE_BYTES = 30 * 1024 * 1024   # 拡張から受け取る1件の上限（拡張側は HTML 20MB まで）
 CAPTURE_FETCH_TIMEOUT = 15             # URL だけ送られたときの本文取得の上限（秒）。拡張は 30 秒で待つのをやめる
 JAPANESE = re.compile(r"[\u3005-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")   # かな・カナ・漢字
@@ -123,7 +126,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     tpl.env.filters["dt"] = fmt
     tpl.env.globals.update(STATE_JA=STATE_JA, MATCH_JA=MATCH_JA, STATUS_JA=STATUS_JA, ORIGIN_JA=ORIGIN_JA,
-                           DAYS_CHOICES=DAYS_CHOICES, TITLE_MAX=TITLE_MAX)
+                           DAYS_CHOICES=DAYS_CHOICES, TITLE_MAX=TITLE_MAX, FONT_SIZES=FONT_SIZES)
 
     @contextmanager
     def db():
@@ -135,6 +138,10 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     def render(request: Request, name: str, **ctx) -> HTMLResponse:
         ctx.setdefault("msg", request.query_params.get("msg"))
+        size = request.cookies.get(FONT_COOKIE)
+        ctx["font_size"] = size if size in FONT_SIZES else "normal"
+        url = request.url.remove_query_params("msg")   # 文字サイズを変えたあとに戻る先
+        ctx["here"] = url.path + (f"?{url.query}" if url.query else "")
         return tpl.TemplateResponse(request, name, ctx)
 
     def back(url: str, msg: str | None = None) -> RedirectResponse:
@@ -195,6 +202,15 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
     def favicon():
         return Response(FAVICON.read_bytes(), media_type="image/svg+xml",
                         headers={"Cache-Control": "max-age=86400"})
+
+    # ---------- 文字サイズ ----------
+    @app.post("/font")
+    def font(size: str = Form(...), ret: str = Form("/")):
+        """選んだ文字サイズをブラウザの Cookie に残す（ブラウザごとの設定。DB には持たない）."""
+        res = back(_safe_ret(ret, "/"))
+        if size in FONT_SIZES:
+            res.set_cookie(FONT_COOKIE, size, max_age=FONT_COOKIE_AGE, httponly=True, samesite="lax")
+        return res
 
     # ---------- ホーム ----------
     @app.get("/", response_class=HTMLResponse)

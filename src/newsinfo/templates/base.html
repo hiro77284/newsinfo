@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja">
+<html lang="ja" style="--fs:{{ FONT_SIZES[font_size][1] }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,30 +8,33 @@
 <style>
 :root { --fg:#1f2328; --muted:#656d76; --line:#d0d7de; --bg:#f6f8fa; --accent:#0969da; --warn:#bc4c00; --bad:#cf222e; }
 * { box-sizing: border-box; }
-body { margin:0; font:14px/1.6 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif; color:var(--fg); }
+body { margin:0; font:calc(14px * var(--fs))/1.6 system-ui,-apple-system,"Segoe UI","Hiragino Sans","Noto Sans JP",sans-serif; color:var(--fg); }
 header { background:#24292f; color:#fff; padding:8px 20px; display:flex; gap:20px; align-items:center; flex-wrap:wrap; }
 header a { color:#fff; text-decoration:none; } header a.cur { font-weight:700; text-decoration:underline; }
 header .brand { font-weight:700; margin-right:12px; }
-header form { margin-left:auto; } header input { width:220px; }
+header form.search { margin-left:auto; } header input { width:calc(220px * var(--fs)); max-width:100%; }
+header form.font { display:flex; gap:4px; align-items:center; }
+header form.font button { padding:0 8px; background:transparent; border-color:#8c959f; }
+header form.font button.cur { background:#fff; color:var(--fg); border-color:#fff; font-weight:700; }
 main { padding:16px 20px; max-width:1200px; }
 a { color:var(--accent); }
-h1 { font-size:20px; margin:4px 0 12px; } h2 { font-size:16px; margin:20px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
-h3 { font-size:14px; margin:16px 0 6px; color:var(--muted); }
+h1 { font-size:calc(20px * var(--fs)); margin:4px 0 12px; } h2 { font-size:calc(16px * var(--fs)); margin:20px 0 8px; border-bottom:1px solid var(--line); padding-bottom:4px; }
+h3 { font-size:calc(14px * var(--fs)); margin:16px 0 6px; color:var(--muted); }
 table { border-collapse:collapse; width:100%; }
 th, td { border-bottom:1px solid var(--line); padding:6px 8px; text-align:left; vertical-align:top; }
 th { background:var(--bg); font-weight:600; white-space:nowrap; }
 td.num, th.num { text-align:right; white-space:nowrap; }
-.muted { color:var(--muted); font-size:12px; }
-.tag { display:inline-block; padding:0 6px; border:1px solid var(--line); border-radius:4px; font-size:12px; background:var(--bg); white-space:nowrap; }
+.muted { color:var(--muted); font-size:calc(12px * var(--fs)); }
+.tag { display:inline-block; padding:0 6px; border:1px solid var(--line); border-radius:4px; font-size:calc(12px * var(--fs)); background:var(--bg); white-space:nowrap; }
 .tag.pending { border-color:var(--warn); color:var(--warn); } .tag.rejected { color:var(--muted); text-decoration:line-through; }
 .bad { color:var(--bad); }
 .msg { background:#ddf4ff; border:1px solid #54aeff; padding:8px 12px; border-radius:6px; margin-bottom:12px; }
 .msg.err { background:#ffebe9; border-color:#ff8182; }
 .cards { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
 .card { border:1px solid var(--line); border-radius:6px; padding:10px 16px; min-width:150px; background:#fff; }
-.card .n { font-size:24px; font-weight:700; } .card a { text-decoration:none; color:inherit; }
+.card .n { font-size:calc(24px * var(--fs)); font-weight:700; } .card a { text-decoration:none; color:inherit; }
 .story { border-bottom:1px solid var(--line); padding:8px 0; }
-.story .t { font-weight:600; } .story .sum { margin:2px 0; } .story .meta { color:var(--muted); font-size:12px; }
+.story .t { font-weight:600; } .story .sum { margin:2px 0; } .story .meta { color:var(--muted); font-size:calc(12px * var(--fs)); }
 .story form { display:inline; }
 form.inline { display:inline; }
 .box { border:1px solid var(--line); border-radius:6px; padding:12px 16px; margin:12px 0; background:#fff; }
@@ -39,13 +42,13 @@ input[type=text], input[type=url], input[type=number], select, textarea { font:i
 textarea { width:100%; } .wide { width:100%; max-width:640px; }
 button { font:inherit; padding:2px 12px; border:1px solid #1f883d; background:#1f883d; color:#fff; border-radius:6px; cursor:pointer; }
 button.sub { background:#f6f8fa; color:var(--fg); border-color:var(--line); }
-a.btn { display:inline-block; margin-top:4px; padding:2px 12px; border:1px solid var(--line); border-radius:6px; background:#f6f8fa; color:var(--fg); font-size:14px; text-decoration:none; white-space:nowrap; }
+a.btn { display:inline-block; margin-top:4px; padding:2px 12px; border:1px solid var(--line); border-radius:6px; background:#f6f8fa; color:var(--fg); font-size:calc(14px * var(--fs)); text-decoration:none; white-space:nowrap; }
 a.btn:hover { background:#eaeef2; }
 button.no { background:#fff; color:var(--bad); border-color:var(--bad); }
 .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
 .filters a.cur { font-weight:700; color:var(--fg); text-decoration:none; }
 dl.kv { display:grid; grid-template-columns:max-content 1fr; gap:2px 16px; margin:0; } dl.kv dt { color:var(--muted); }
-.article { max-width:760px; font-size:16px; line-height:1.9; overflow-wrap:anywhere; } .article p { margin:0 0 1em; }
+.article { max-width:calc(760px * var(--fs)); font-size:calc(16px * var(--fs)); line-height:1.9; overflow-wrap:anywhere; } .article p { margin:0 0 1em; }
 summary { cursor:pointer; }
 .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
 </style>
@@ -58,7 +61,16 @@ summary { cursor:pointer; }
   <a href="/review" {% if p.startswith("/review") %}class="cur"{% endif %}>確認待ち</a>
   <a href="/add" {% if p.startswith("/add") %}class="cur"{% endif %}>手動登録</a>
   <a href="/feeds" {% if p.startswith("/feeds") %}class="cur"{% endif %}>取得状況</a>
-  <form action="/search" method="get"><input type="text" name="q" placeholder="見出しを検索" value="{{ q or '' }}"></form>
+  <form class="search" action="/search" method="get"><input type="text" name="q" placeholder="見出しを検索" value="{{ q or '' }}"></form>
+  {% if request.method == "GET" %}{# POST の結果画面（英語の候補）は開き直せないので出さない #}
+  <form class="font" method="post" action="/font">
+    <input type="hidden" name="ret" value="{{ here }}">
+    <span>文字</span>
+    {% for key, (label, _) in FONT_SIZES.items() %}
+    <button name="size" value="{{ key }}" {% if key == font_size %}class="cur" aria-pressed="true"{% else %}aria-pressed="false"{% endif %}>{{ label }}</button>
+    {% endfor %}
+  </form>
+  {% endif %}
 </header>
 <main>
 {% if msg %}<div class="msg {% if msg.startswith('エラー') %}err{% endif %}">{{ msg }}</div>{% endif %}

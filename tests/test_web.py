@@ -413,3 +413,30 @@ def test_changed_title_survives_regroup(web, conn):
     _refresh_story(conn, keep)
     conn.commit()
     assert title(keep) == "福岡の件"
+
+
+def test_font_size(web):
+    """文字サイズは全画面に効き、Cookie に残る。元の画面（検索条件つき）に戻る."""
+    c, _ = web
+    r = c.get("/search?q=EU+%E5%88%B6%E8%A3%81&days=7&msg=x")
+    assert "--fs:1\"" in r.text
+    ret = unescape(re.search(r'name="ret" value="([^"]*)"', r.text).group(1))
+    assert ret == "/search?q=EU+%E5%88%B6%E8%A3%81&days=7"   # お知らせ（msg）は引き継がない
+    r = c.post("/font", data={"size": "large", "ret": ret}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == ret
+    assert "max-age=" in r.headers["set-cookie"].lower()
+    for path in ("/", "/review", "/add", "/feeds", "/c/eu", ret):
+        text = c.get(path).text
+        assert "--fs:1.2\"" in text and re.search(r'value="large" class="cur"', text)
+    # 知らない値・外部の戻り先は無視する
+    r = c.post("/font", data={"size": "9", "ret": "//example.com/"}, follow_redirects=False)
+    assert r.headers["location"] == "/" and "set-cookie" not in r.headers
+    c.cookies.delete("newsinfo_font")
+    assert "--fs:1\"" in c.get("/", headers={"cookie": "newsinfo_font=bogus"}).text
+
+
+def test_font_size_px_is_scaled(web):
+    """px で固定した文字サイズが残っていると、そこだけ大きさが変わらない."""
+    c, _ = web
+    for path in ("/", "/review", "/add", "/c/eu"):
+        assert not re.search(r"font(-size)?:\s*\d+px", c.get(path).text)
