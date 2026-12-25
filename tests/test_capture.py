@@ -147,3 +147,41 @@ def test_pasted_post_is_kept(api, conn, cfg):
     aid, _ = add_sns_post(conn, cfg, platform="x", author_name="a", body="貼り付けた投稿", url="https://x.com/a/status/1")
     r = api.post("/api/capture", json={"url": "https://x.com/a/status/1", "html": FULL}).json()
     assert r["article_id"] == aid and not r["saved"] and versions(conn, aid) == ["貼り付けた投稿"]
+
+
+POST = {"platform": "x", "author": "経済産業省", "handle": "@meti_NIPPON", "body": "EU（欧州連合）との協議について。",
+        "url": "https://x.com/meti_NIPPON/status/1", "posted_at": "2026-12-20T01:02:03.000Z"}
+
+
+def test_sns_post(api, conn):
+    ids = {c["name"]: c["id"] for c in api.get("/api/cases").json()["cases"]}
+    r = api.post("/api/post", json={**POST, "case_ids": [ids["ウクライナ"]]}).json()
+    assert r["new"] and set(r["cases"]) == {"EU", "ウクライナ"} and r["path"].startswith("/g/")
+    a = article(conn, r["article_id"])
+    assert (a["kind"], a["source_id"], a["status"]) == ("sns_post", "sns:x:meti_NIPPON", "ok")
+    assert a["published_at"] == "2026-12-20T01:02:03+00:00"
+    # 同じ投稿を送り直すと、増えずに本文の新しい版になる
+    r2 = api.post("/api/post", json={**POST, "body": "EU（欧州連合）との協議について。（全文）"}).json()
+    assert (r2["article_id"], r2["new"]) == (r["article_id"], False) and len(versions(conn, r["article_id"])) == 2
+    # URL・日時・アカウントは省ける
+    r = api.post("/api/post", json={"platform": "facebook", "author": "A", "body": "b", "url": "", "posted_at": ""}).json()
+    assert r["new"]
+
+
+def test_sns_post_bad_input(api):
+    for bad in ({"author": " "}, {"body": ""}, {"platform": "mixi"}, {"url": "javascript:alert(1)"}, {"posted_at": "昨日"}):
+        r = api.post("/api/post", json={**POST, **bad})
+        assert r.status_code == 400 and r.json()["error"]
+    assert api.post("/api/post", json=POST, headers={"Authorization": "Bearer x"}).status_code == 401
+
+
+def test_sns_post_replaces_captured_page(api, conn):
+    """投稿のページを先に記事として保存していたら、投稿として直す."""
+    first = api.post("/api/capture", json={"url": POST["url"], "title": "X", "html": FULL}).json()
+    r = api.post("/api/post", json=POST).json()
+    a = article(conn, first["article_id"])
+    assert r["article_id"] == a["id"] and not r["new"]
+    assert (a["kind"], a["source_id"], a["author"], a["title"]) == ("sns_post", "sns:x:meti_NIPPON", "経済産業省", POST["body"])
+    assert versions(conn, a["id"])[-1] == POST["body"]
+    title = conn.execute("SELECT title FROM stories WHERE id=?", (a["story_id"],)).fetchone()[0]
+    assert title == POST["body"]

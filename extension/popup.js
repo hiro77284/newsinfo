@@ -1,7 +1,9 @@
 import { callApi } from "./api.js";
+import { readPost, snsPlatform } from "./sns.js";
 
 const $ = (id) => document.getElementById(id);
-const buttons = [$("save"), $("send-url")];
+const buttons = [$("save"), $("send-url"), $("save-post")];
+const form = $("post");
 
 function show({ ok, warn, message, link }) {
   const box = $("result");
@@ -18,18 +20,57 @@ function show({ ok, warn, message, link }) {
   box.hidden = false;
 }
 
-async function send(tabId, mode, button) {
+async function send(button, request) {
   const label = button.textContent;
   buttons.forEach((b) => (b.disabled = true));
   button.textContent = "送信中…";
   const caseIds = [...document.querySelectorAll("#cases input:checked")].map((x) => Number(x.value));
   try {
-    show(await chrome.runtime.sendMessage({ type: "send", tabId, mode, caseIds }));
+    show(await chrome.runtime.sendMessage({ type: "send", tabId: tab.id, caseIds, ...request }));
   } catch (e) {
     show({ ok: false, message: `送信できませんでした: ${e.message}` });
   }
   button.textContent = label;
   buttons.forEach((b) => (b.disabled = false));
+}
+
+// datetime-local の欄は時差を持たないので、この PC の時刻で出し入れする
+const toLocal = (iso) => {
+  const d = new Date(iso);
+  return new Date(d - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
+
+// SNS のページ: 読み取った内容を欄に出し、確かめてから送る
+async function showPost(platform) {
+  $("page-buttons").hidden = true;
+  $("url").hidden = true;
+  $("title").textContent = { x: "X", facebook: "Facebook", linkedin: "LinkedIn" }[platform] + " の投稿";
+  form.hidden = false;
+  let post = {};
+  try {
+    [{ result: post }] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: readPost, args: [platform] });
+  } catch (e) {
+    console.warn(e);
+  }
+  post ??= {};
+  for (const k of ["body", "author", "handle", "url"]) form.elements[k].value = post[k] ?? "";
+  form.elements.posted_at.value = post.posted_at ? toLocal(post.posted_at) : "";
+  const [text, warn] =
+    !post.body ? ["本文を読み取れませんでした。投稿を1件だけ開くか、本文を選択してから、もう一度このボタンを押してください。下の欄に貼り付けても送れます。", true]
+    : post.truncated ? ["本文が途中で省略されています。ページで「さらに表示」を押してから、もう一度このボタンを押してください。", true]
+    : !post.author ? ["投稿者を読み取れませんでした。入力してから送ってください。", true]
+    : post.selected ? ["選択した部分を本文にしています。", false]
+    : ["読み取った内容です。直してから送ることもできます。", false];
+  $("hint").textContent = text;
+  $("hint").classList.toggle("warn", warn);
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(form));
+    // 欄は分までなので、直していなければ読み取った時刻をそのまま送る
+    const same = post.posted_at && f.posted_at === toLocal(post.posted_at);
+    f.posted_at = same ? post.posted_at : f.posted_at && new Date(f.posted_at).toISOString();
+    send($("save-post"), { post: { platform, ...f } });
+  });
 }
 
 async function loadCases() {
@@ -61,8 +102,10 @@ const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
 $("title").textContent = tab?.title ?? "";
 $("url").textContent = tab?.url ?? "";
 if (/^https?:/.test(tab?.url ?? "")) {
-  $("save").addEventListener("click", (e) => send(tab.id, "page", e.currentTarget));
-  $("send-url").addEventListener("click", (e) => send(tab.id, "url", e.currentTarget));
+  $("save").addEventListener("click", (e) => send(e.currentTarget, { mode: "page" }));
+  $("send-url").addEventListener("click", (e) => send(e.currentTarget, { mode: "url" }));
+  const platform = snsPlatform(tab.url);
+  if (platform) await showPost(platform);
   await loadCases();
 } else {
   buttons.forEach((b) => (b.disabled = true));
