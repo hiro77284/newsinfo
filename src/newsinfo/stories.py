@@ -212,6 +212,28 @@ def set_title(conn: sqlite3.Connection, article_id: int, title: str | None) -> s
     return title
 
 
+MARKS = {"star": "注目", "later": "後で読む"}
+
+
+def set_mark(conn: sqlite3.Connection, story_id: int, mark: str, on: bool) -> None:
+    """記事群に印（注目・後で読む）を付ける・外す。承認・却下とは関係なく残る."""
+    if mark not in MARKS:
+        raise ValueError(f"印の種類が違います: {mark}")
+    if not conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone():
+        raise ValueError(f"記事群 {story_id} がありません（ほかの記事群にまとめられた可能性があります）")
+    if on:
+        conn.execute("INSERT OR IGNORE INTO story_marks (story_id, mark, created_at) VALUES (?,?,?)",
+                     (story_id, mark, now_iso()))
+    else:
+        conn.execute("DELETE FROM story_marks WHERE story_id=? AND mark=?", (story_id, mark))
+    conn.commit()
+
+
+def marks_of(conn: sqlite3.Connection, story_id: int) -> list[str]:
+    have = {r["mark"] for r in conn.execute("SELECT mark FROM story_marks WHERE story_id=?", (story_id,))}
+    return [m for m in MARKS if m in have]
+
+
 def refresh_after_body(conn: sqlite3.Connection, story_id: int, article_id: int) -> None:
     """記事群に入ったあとで本文が届いた（見出しだけの購読記事の全文など）ときに、振り分けと LLM の抽出をやり直させる."""
     _refresh_story(conn, story_id)
@@ -332,6 +354,9 @@ def _merge(conn: sqlite3.Connection, keep: int, drop: int) -> None:
     conn.execute("INSERT OR IGNORE INTO story_entities (story_id, entity_id) "
                  "SELECT ?, entity_id FROM story_entities WHERE story_id=?", (keep, drop))
     conn.execute("DELETE FROM story_entities WHERE story_id=?", (drop,))
+    conn.execute("INSERT OR IGNORE INTO story_marks (story_id, mark, created_at) "
+                 "SELECT ?, mark, created_at FROM story_marks WHERE story_id=?", (keep, drop))
+    conn.execute("DELETE FROM story_marks WHERE story_id=?", (drop,))
     conn.execute("DELETE FROM llm_results WHERE story_id=?", (drop,))
     conn.execute("""UPDATE stories SET title_article_id=COALESCE(title_article_id,
                       (SELECT title_article_id FROM stories WHERE id=?)) WHERE id=?""", (drop, keep))

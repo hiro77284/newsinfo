@@ -79,6 +79,15 @@ EXTRACT_SYSTEM = (
     "該当するものがなければ空配列。"
 )
 
+# 英語の見出しの日本語訳（確認待ちの一覧に併記する）。訳し方を変えたら TITLE_VERSION を上げる
+TITLE_VERSION = "t1"
+TITLE_SCHEMA = {"type": "object", "properties": {"title_ja": {"type": "string"}}, "required": ["title_ja"]}
+TITLE_SYSTEM = (
+    "英語のニュースの見出しを、日本語の新聞の見出しのように短く訳し、JSON で返してください。"
+    "見出しに書かれていないことを足さない。意味を落とさない。"
+    "人名・地名・組織名は日本の報道で一般的な表記にし、分からないものは英語のまま残す。"
+)
+
 KEYWORDS_SCHEMA = {
     "type": "object",
     "properties": {"keywords": {"type": "array", "items": {"type": "string"}, "maxItems": 6}},
@@ -107,6 +116,7 @@ class LlmConfig:
     max_items: int = 100        # 1回あたりの抽出の上限（溢れた分は次回）
     max_embeds: int = 500       # 1回あたりの埋め込みの上限
     max_classify: int = 300     # 1回あたりの分野判定の上限（見出しと冒頭だけなので軽い）
+    max_titles: int = 300       # 1回あたりの見出しの翻訳の上限
 
     @classmethod
     def from_config(cls, cfg) -> "LlmConfig | None":
@@ -118,7 +128,8 @@ class LlmConfig:
                    embed_model=c.get("embed_model", "bge-m3") or None,
                    num_ctx=int(c.get("num_ctx", 8192)), max_input_chars=int(c.get("max_input_chars", 5000)),
                    timeout=float(c.get("timeout", 180)), max_items=int(c.get("max_items", 100)),
-                   max_embeds=int(c.get("max_embeds", 500)), max_classify=int(c.get("max_classify", 300)))
+                   max_embeds=int(c.get("max_embeds", 500)), max_classify=int(c.get("max_classify", 300)),
+                   max_titles=int(c.get("max_titles", 300)))
 
 
 class OllamaClient:
@@ -197,6 +208,7 @@ def unpack(b: bytes) -> list[float]:
 class LlmStats:
     extracted: int = 0
     classified: int = 0
+    titles: int = 0
     embedded: int = 0
     errors: int = 0
     merged: int = 0
@@ -284,6 +296,65 @@ def run_classify(conn: sqlite3.Connection, client: OllamaClient, lc: LlmConfig, 
             stats.errors += 1
         conn.commit()
     return done
+
+
+# ---- 英語の見出しの日本語訳 ----
+
+_JA = re.compile(r"[\u3041-\u30ff\u3400-\u9fff]")
+
+
+def is_foreign_title(title: str | None) -> bool:
+    """日本語を含まない、英字の見出しか."""
+    return bool(title) and not _JA.search(title) and re.search(r"[A-Za-z]{2}", title) is not None
+
+
+def title_ja(conn: sqlite3.Connection, story_id: int, title: str | None) -> str | None:
+    """見出しの日本語訳。見出しがあとで変わっていたら（訳し直すまで）出さない."""
+    if not is_foreign_title(title):
+        return None
+    r = conn.execute("""SELECT result FROM llm_results WHERE story_id=? AND task='title_ja' AND result IS NOT NULL
+                        ORDER BY created_at DESC LIMIT 1""", (story_id,)).fetchone()
+    res = json.loads(r["result"]) if r else {}
+    return res.get("title_ja") if res.get("src") == title else None
+
+
+def pending_titles(conn: sqlite3.Connection, model: str, limit: int) -> list[tuple[int, str]]:
+    """確認待ちか印の付いた記事群のうち、英語の見出しをまだ訳していないもの。新しい順."""
+    retry = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()   # 失敗したものは1日おいて再試行
+    out = []
+    for r in conn.execute(
+            """SELECT s.id, s.title, l.result, l.created_at AS tried FROM stories s
+               LEFT JOIN llm_results l ON l.story_id=s.id AND l.task='title_ja' AND l.model=? AND l.prompt_version=?
+               WHERE s.id IN (SELECT story_id FROM case_stories WHERE state='pending'
+                              UNION SELECT story_id FROM story_marks)
+               ORDER BY s.first_published_at DESC""", (model, TITLE_VERSION)):
+        if not is_foreign_title(r["title"]):
+            continue
+        if r["tried"] and (json.loads(r["result"]).get("src") == r["title"] if r["result"] else r["tried"] > retry):
+            continue
+        out.append((r["id"], r["title"]))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def run_titles(conn: sqlite3.Connection, client: OllamaClient, lc: LlmConfig, stats: LlmStats) -> None:
+    for sid, title in pending_titles(conn, lc.model, lc.max_titles):
+        try:
+            res = client.chat_json(TITLE_SYSTEM, f"見出し: {title}", TITLE_SCHEMA)
+            ja = " ".join(str(res.get("title_ja") or "").split())
+            if not _JA.search(ja) or len(ja) > 300:
+                raise ValueError(f"日本語の見出しになっていません: {ja[:100]}")
+            _save(conn, sid, "title_ja", lc.model, TITLE_VERSION, {"src": title, "title_ja": ja}, None)
+            stats.titles += 1
+        except httpx.TransportError as e:
+            stats.errors += 1
+            log.warning("Ollama との接続が切れました（次回に回します）: %s", e)
+            break
+        except Exception as e:  # noqa: BLE001
+            _save(conn, sid, "title_ja", lc.model, TITLE_VERSION, None, str(e)[:500])
+            stats.errors += 1
+        conn.commit()
 
 
 def run_embeddings(conn: sqlite3.Connection, client: OllamaClient, limit: int, stats: LlmStats,

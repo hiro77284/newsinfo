@@ -150,13 +150,21 @@ CREATE INDEX IF NOT EXISTS idx_case_stories_state ON case_stories(state);
 -- LLM の結果（記事群ごと）
 CREATE TABLE IF NOT EXISTS llm_results (
   story_id INTEGER NOT NULL REFERENCES stories(id),
-  task TEXT NOT NULL,                    -- extract
+  task TEXT NOT NULL,                    -- extract / classify / title_ja
   model TEXT NOT NULL,
   prompt_version TEXT NOT NULL,
   result TEXT,                           -- JSON（失敗時は NULL）
   error TEXT,
   created_at TEXT NOT NULL,
   PRIMARY KEY (story_id, task, model, prompt_version)
+);
+
+-- 人が記事群に付けた印（注目・後で読む）
+CREATE TABLE IF NOT EXISTS story_marks (
+  story_id INTEGER NOT NULL REFERENCES stories(id),
+  mark TEXT NOT NULL,                    -- star（注目）/ later（後で読む）
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (story_id, mark)
 );
 
 -- 注目対象台帳（watchlist.yaml から同期）と、記事群に出てくる注目対象

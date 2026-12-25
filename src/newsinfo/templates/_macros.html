@@ -11,12 +11,19 @@
 </details>
 {% endmacro %}
 
+{% macro mark_buttons(story_id, marks, ret, keys={}) %}
+{% for m, label in MARKS.items() %}<form method="post" action="/mark" class="inline mark"><input type="hidden" name="story_id" value="{{ story_id }}"><input type="hidden" name="mark" value="{{ m }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="on" value="{{ 0 if m in marks else 1 }}"><button class="sub" data-mark="{{ m }}" aria-pressed="{{ "true" if m in marks else "false" }}" title="{{ label }}を付ける・外す"><span class="onoff">{{ "★" if m in marks else "☆" }}</span> {{ label }}{% if keys[m] %} <kbd>{{ keys[m] }}</kbd>{% endif %}</button></form>
+{% endfor %}
+{% endmacro %}
+
 {% macro story(r, ret, case_id=None, kind="event") %}
 <div class="story">
   <div class="t">
     {% if r.state == "pending" %}<span class="tag pending">確認待ち</span>{% endif %}
     <a href="/g/{{ r.id }}">{{ r.title or "(見出しなし)" }}</a>
+    {% for m in r.marks or [] %}<span class="tag">★ {{ MARKS[m] }}</span>{% endfor %}
   </div>
+  {% if r.title_ja %}<div class="sum">{{ r.title_ja }}</div>{% endif %}
   {% if r.summary_ja and kind != "reading" %}<div class="sum">{{ r.summary_ja }}</div>{% endif %}
   <div class="meta">
     {{ r.first_published_at | dt }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}

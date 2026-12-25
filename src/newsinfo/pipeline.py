@@ -5,13 +5,14 @@
 3. 抽出（テーマ・事案に付いた記事群の代表記事）→ 注目対象の名寄せ
 4. 埋め込みと注目対象による記事群のまとめ（日英をまたぐ同じ記事群）
 5. 抽出した記事群を振り分け直す（注目対象の点数が加わる）
+6. 確認待ち・印の付いた記事群の英語の見出しを日本語に訳す（確認待ちの一覧に併記する）
 """
 from __future__ import annotations
 
 import logging
 import sqlite3
 
-from .llm import LlmConfig, LlmStats, OllamaClient, latest_extract, run_classify, run_embeddings, run_extracts
+from .llm import LlmConfig, LlmStats, OllamaClient, latest_extract, run_classify, run_embeddings, run_extracts, run_titles
 from .stories import merge_by_embedding
 from .themes import assign_cases
 from .watchlist import Matcher, tag_story
@@ -74,6 +75,7 @@ def run_llm(conn: sqlite3.Connection, lc: LlmConfig | None, client: OllamaClient
             conn.commit()
         a = assign_cases(conn)
         st.assigned_auto, st.assigned_pending = a.auto, a.pending
+        run_titles(conn, client, lc, st)   # 振り分けのあと（いま確認待ちになったものも訳す）
     finally:
         client.close()
     return st

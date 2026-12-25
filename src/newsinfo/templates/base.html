@@ -44,6 +44,7 @@ button { font:inherit; padding:2px 12px; border:1px solid #1f883d; background:#1
 button.sub { background:#f6f8fa; color:var(--fg); border-color:var(--line); }
 a.btn { display:inline-block; margin-top:4px; padding:2px 12px; border:1px solid var(--line); border-radius:6px; background:#f6f8fa; color:var(--fg); font-size:calc(14px * var(--fs)); text-decoration:none; white-space:nowrap; }
 a.btn:hover { background:#eaeef2; }
+button[aria-pressed=true] { background:#fff3a3; border-color:#d4a72c; }
 button.no { background:#fff; color:var(--bad); border-color:var(--bad); }
 .filters { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
 .filters a.cur { font-weight:700; color:var(--fg); text-decoration:none; }
@@ -52,6 +53,7 @@ dl.kv { display:grid; grid-template-columns:max-content 1fr; gap:2px 16px; margi
 summary { cursor:pointer; }
 .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:900px){ .grid2 { grid-template-columns:1fr; } }
 </style>
+{% block head %}{% endblock %}
 </head>
 <body>
 <header>
@@ -59,6 +61,7 @@ summary { cursor:pointer; }
   {% set p = request.url.path %}
   <a href="/" {% if p == "/" %}class="cur"{% endif %}>ホーム</a>
   <a href="/review" {% if p.startswith("/review") %}class="cur"{% endif %}>確認待ち</a>
+  <a href="/marks" {% if p.startswith("/marks") %}class="cur"{% endif %}>注目・後で読む</a>
   <a href="/add" {% if p.startswith("/add") %}class="cur"{% endif %}>手動登録</a>
   <a href="/feeds" {% if p.startswith("/feeds") %}class="cur"{% endif %}>取得状況</a>
   <form class="search" action="/search" method="get"><input type="text" name="q" placeholder="見出しを検索" value="{{ q or '' }}"></form>
