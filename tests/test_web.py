@@ -12,6 +12,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from newsinfo.sources import load_sources, sync_sources  # noqa: E402
+from newsinfo.store import add_version  # noqa: E402
 from newsinfo.stories import assign_stories  # noqa: E402
 from newsinfo.themes import ThemeDef, assign_cases, sync_themes  # noqa: E402
 from newsinfo.web import _words, create_app  # noqa: E402
@@ -53,6 +54,38 @@ def test_pages(web, conn):
     r = c.get("/favicon.ico")
     assert r.status_code == 200 and r.headers["content-type"].startswith("image/svg+xml")
     assert 'rel="icon"' in c.get("/").text
+
+
+def test_article_body(web, conn):
+    c, ids = web
+    aid, sid = ids["eu"], story_of(conn, ids["eu"])
+    assert f'href="/a/{aid}"' in c.get(f"/g/{sid}").text
+    first = conn.execute("SELECT id FROM article_versions WHERE article_id=?", (aid,)).fetchone()[0]
+    r = c.get(f"/a/{aid}")
+    assert r.status_code == 200 and BODY_EN[:60] in unescape(r.text)
+    assert f'href="/g/{sid}"' in r.text and "この版を読む" not in r.text
+    # 書き換わったら最新の版を出し、前の版も選べる。本文の HTML はそのまま文字として出す
+    add_version(conn, aid, body="書き換え後の1段落目\n\n<script>alert(1)</script>", origin="browser")
+    conn.commit()
+    r = c.get(f"/a/{aid}")
+    assert "<p>書き換え後の1段落目</p>" in r.text and f'href="/a/{aid}?v={first}"' in r.text
+    assert "<script>" not in r.text and "&lt;script&gt;" in r.text
+    r = c.get(f"/a/{aid}?v={first}")
+    assert BODY_EN[:60] in unescape(r.text) and "古い版" in r.text
+    # ほかの記事の版・ない記事
+    assert c.get(f"/a/{ids['ja']}?v={first}").status_code == 404
+    assert c.get("/a/99999").status_code == 404
+
+
+def test_article_without_body(web, conn):
+    c, _ = web
+    aid = art(conn, "https://example-wire.com/headline", "見出しだけの記事", source="wire")
+    conn.execute("UPDATE articles SET summary='フィードの説明' WHERE id=?", (aid,))
+    conn.commit()
+    assign_stories(conn)
+    r = c.get(f"/a/{aid}")
+    assert r.status_code == 200 and "本文は保存していません" in r.text and "フィードの説明" in r.text
+    assert "本文を読む</a>" not in c.get(f"/g/{story_of(conn, aid)}").text
 
 
 def test_review_decide(web, conn):
