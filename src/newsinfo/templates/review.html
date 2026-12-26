@@ -11,7 +11,11 @@ main { max-width:none; }
 .row[aria-current=true] { background:#ddf4ff; border-left-color:var(--accent); }
 .row .t { font-weight:600; overflow-wrap:anywhere; } .row .ja { overflow-wrap:anywhere; }
 .row .foot { display:flex; gap:4px 8px; align-items:center; flex-wrap:wrap; }
-.row [data-tag][hidden], .row[hidden], .list h3[hidden] { display:none; }
+.row [data-tag][hidden] { display:none; }
+.row[data-done] .t, .row[data-done] .ja { color:var(--muted); font-weight:400; }
+.result, .undo, [data-done] .decide, [data-done] .discard { display:none; }
+[data-done] .result, [data-done] .undo { display:inline-block; } .result { font-weight:700; }
+.refresh { display:flex; gap:4px 12px; align-items:center; flex-wrap:wrap; margin-bottom:8px; } .refresh a.btn { margin:0; }
 .pane h2 { border:0; margin:0 0 4px; padding:0; overflow-wrap:anywhere; } .pane h3 { margin:12px 0 4px; }
 .pane mark, .pane h2 mark { background:#fff3a3; color:inherit; }
 .pane .ex { margin:0 0 .6em; overflow-wrap:anywhere; }
@@ -26,13 +30,15 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 {% set ret = "/review" ~ ("?case=" ~ (cur.theme_key or cur.id) if cur else "") %}
 {% macro marked(segs) %}{% for s, hit in segs %}{% if hit %}<mark>{{ s }}</mark>{% else %}{{ s }}{% endif %}{% endfor %}{% endmacro %}
 {% macro decide(r, accept, label, key="") %}<form method="post" action="/decide" class="inline decide"><input type="hidden" name="case_id" value="{{ r.case_id }}"><input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="{{ accept }}"><button {% if not accept %}class="no"{% endif %}>{{ label }}{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button></form>{% endmacro %}
+{% macro result(key="") %}<span class="tag result"></span> <button type="button" class="sub undo">確認待ちに戻す{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button>{% endmacro %}
 <h1>確認待ち{% if cur %}: {{ cur.name }}{% endif %} <span class="muted"><span id="total">{{ total }}</span> 件{% if total > rows|length %}（うち {{ rows|length }} 件を表示）{% endif %}</span></h1>
 <div class="filters">
   <a href="/review" {% if not cur %}class="cur"{% endif %}>すべて</a>
   {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（<span data-count="{{ b.id }}">{{ b.n }}</span>）</a>{% endfor %}
 </div>
 {% if rows %}
-<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 直前の承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得</p>
+<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得</p>
+<div class="refresh"><a class="btn" href="{{ ret }}">一覧を更新</a> <span class="muted" id="done"></span></div>
 <noscript><p class="msg">キー操作と右側の詳細表示には JavaScript が必要です。承認・却下は一覧のボタンでできます。</p></noscript>
 <div class="split">
 <div class="list">
@@ -44,19 +50,19 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     {% if r.title_ja %}<div class="ja">{{ r.title_ja }}</div>{% endif %}
     <div class="foot"><span class="muted">{{ r.first_published_at | dt }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本{% endif %}</span>
       {% for m, label in MARKS.items() %}<span class="tag" data-tag="{{ m }}" {% if m not in r.marks %}hidden{% endif %}>★ {{ label }}</span>{% endfor %}
-      {{ decide(r, 1, "承認") }} {{ decide(r, 0, "却下") }}</div>
+      {{ decide(r, 1, "承認") }} {{ decide(r, 0, "却下") }}{{ result() }}</div>
   </div>
 {% endfor %}
 </div>
 <div class="pane" id="pane">
   <div id="status" class="muted" role="status"></div>
-  <p id="empty" hidden>表示中の確認待ちはすべて片付きました。{% if total > rows|length %}<a href="{{ ret }}">残りを読み込む</a>{% else %}<a href="/review">確認待ちを読み込み直す</a>{% endif %}</p>
+  <p id="empty" hidden>表示中の記事はすべて確認しました。<a href="{{ ret }}">{{ "残りを読み込む" if total > rows|length else "一覧を更新する" }}</a></p>
   {% for r in rows %}{% set d = r.detail %}
   <section id="d-{{ r.case_id }}-{{ r.id }}" data-story="{{ r.id }}" hidden>
     <div class="muted">{{ r.first_published_at | dt("full") }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}</div>
     <h2>{{ marked(d.title) if d.title else "(見出しなし)" }}</h2>
     {% if r.title_ja %}<div>{{ r.title_ja }}</div>{% endif %}
-    <div class="acts">{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }} {{ discard_button(r.id, r.n_articles, ret, "X") }}
+    <div class="acts">{{ result("U") }}{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }} {{ discard_button(r.id, r.n_articles, ret, "X") }}
       {% if d.fetch_id %}<form method="post" action="/a/{{ d.fetch_id }}/fetch" class="inline fetch"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub" title="この記事のページを開いて、本文を保存する">本文を取得 <kbd>F</kbd></button></form>{% endif %}</div>
     {% if d.fetch_id and d.fetch_error %}<p class="muted">前回は本文を取れませんでした: {{ d.fetch_error }}。元記事を Chrome で開いて、拡張から送ると保存できます。</p>{% endif %}
     {% if r.summary_ja %}<h3>要旨（LLM）</h3><div>{{ r.summary_ja }}</div>{% endif %}
@@ -88,8 +94,6 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   function select(row) {
     if (cur) { cur.removeAttribute("aria-current"); detail(cur).hidden = true; }
     cur = row;
-    document.getElementById("empty").hidden = !!row;
-    if (!row) return;
     row.setAttribute("aria-current", "true");
     detail(row).hidden = false;
     pane.scrollTop = 0;
@@ -97,19 +101,37 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     try { sessionStorage.setItem(KEEP, row.id); } catch { /* 保存できなくても選択はできる */ }
   }
 
-  function near(row, step) {   // step 方向で最も近い、残っている行
-    for (let i = rows.indexOf(row) + step; rows[i]; i += step) if (!rows[i].hidden) return rows[i];
-    return null;
+  const step = (row, d) => rows[rows.indexOf(row) + d] || row;
+  function nextTodo(row) {     // 次の、まだ確認していない行（下になければ上へ）
+    const i = rows.indexOf(row);
+    return rows.slice(i + 1).find(r => !r.op) || rows.slice(0, i).reverse().find(r => !r.op);
   }
 
-  function show(row, on) {     // 一覧から消す・戻す
-    if (row.hidden === !on) return;
-    row.hidden = !on;
-    const add = n => n && (n.textContent = Number(n.textContent) + (on ? 1 : -1));
+  // 確認した行は消さずに、結果を付けて残す（一覧を更新すると消える）。op は最後の操作、なければ未確認
+  function setOp(row, op) {
+    const change = !op - !row.op;
+    row.op = op;
+    for (const el of [row, detail(row)]) {
+      el.toggleAttribute("data-done", !!op);
+      el.querySelector(".result").textContent = op ? `${op.label}済み` : "";
+    }
+    const add = n => n && (n.textContent = Number(n.textContent) + change);
     add(document.getElementById("total"));
     add(document.querySelector(`[data-count="${row.dataset.case}"]`));
-    document.querySelector(`[data-head="${row.dataset.case}"]`).hidden =
-      !rows.some(r => r.dataset.case === row.dataset.case && !r.hidden);
+    const done = rows.filter(r => r.op).length;
+    document.getElementById("done").textContent = done ? `確認済みの ${done} 件は、更新すると一覧から消えます` : "";
+    document.getElementById("empty").hidden = done < rows.length;
+  }
+
+  // op を取り除き、その前の状態に戻す（承認した記事を、別のテーマの行から破棄していたときは「承認」に戻る）
+  function revert(op) {
+    history.splice(history.indexOf(op), 1);
+    for (const [row, before] of op.before) {
+      if (row.op === op) { setOp(row, before); continue; }
+      let o = row.op;          // 送信に失敗したが、その上に別の操作が重なっているとき
+      while (o && o.before.get(row) !== op) o = o.before.get(row);
+      if (o) o.before.set(row, before);
+    }
   }
 
   function send(story, url, data) {   // 成功なら null、失敗ならエラーの文を返す
@@ -127,20 +149,18 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     return p;
   }
 
-  // targets の行を一覧から消して送る。row は操作した行、undone は取り消すときの送り先と内容
+  // targets の行を確認済みにして送る。row は操作した行、undone は取り消すときの送り先と内容
   async function settle(row, targets, label, url, data, undone) {
-    const op = { row, targets, undone };
-    targets.forEach(r => { r.op = op; show(r, false); });
+    if (row.op) return say(`${row.op.label}済みです（U で確認待ちに戻せます）: ${heading(row)}`);
+    const op = { row, label, undone, before: new Map(targets.map(r => [r, r.op])) };
+    targets.forEach(r => setOp(r, op));
     history.push(op);
-    if (targets.includes(cur)) select(near(cur, 1) || near(cur, -1));
+    if (targets.includes(cur)) select(nextTodo(cur) || cur);
     say(`${label}: ${heading(row)}（U で取り消し）`);
     const err = await send(row.dataset.story, url, data);
     if (!err) return;
     say(`${err}: ${heading(row)}`, true);
-    if (row.op !== op) return;   // そのあと取り消し済み
-    history.splice(history.indexOf(op), 1);
-    targets.forEach(r => show(r, true));
-    if (!cur) select(row);
+    if (history.includes(op)) revert(op);   // 含まれなければ、もう取り消してある
   }
 
   function decide(row, accept) {
@@ -149,21 +169,24 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
            ["/decide/undo", { case_id, story_id }]);
   }
 
-  function discard(row) {      // 同じ記事群がほかのテーマでも確認待ちなら、その行も消える
+  function discard(row) {      // 同じ記事群がほかのテーマでも確認待ちなら、その行も破棄になる
     const story_id = row.dataset.story;
-    settle(row, rows.filter(r => r.dataset.story === story_id && !r.hidden), "破棄", "/discard", { story_id },
+    settle(row, rows.filter(r => r.dataset.story === story_id), "破棄", "/discard", { story_id },
            ["/restore", { story_id }]);
   }
 
-  async function undo() {
-    const op = history.pop();
+  async function undo() {      // 確認済みの行を選んでいればその行を、そうでなければ直前の操作を取り消す
+    const op = cur.op || history[history.length - 1];
     if (!op) return say("取り消せる操作はありません");
-    op.targets.forEach(r => { r.op = null; show(r, true); });
-    select(op.row);
-    say(`確認待ちに戻しました: ${heading(op.row)}`);
+    const row = cur.op ? cur : op.row;
+    revert(op);
+    select(row);
+    say(`${row.op ? row.op.label : "確認待ち"}に戻しました: ${heading(row)}`);
     const err = await send(op.row.dataset.story, ...op.undone);
-    if (err) say(`${err}: ${heading(op.row)}`, true);
+    if (err) say(`${err}: ${heading(row)}`, true);
   }
+
+  const gone = row => row.op && row.op.label === "破棄" && (say(`破棄した記事です（U で元に戻せます）: ${heading(row)}`), true);
 
   function paint(story, mark, on) {   // 同じ記事群が複数のテーマで確認待ちのときは、すべての行に反映する
     document.querySelectorAll(`.row[data-story="${story}"] [data-tag="${mark}"]`).forEach(t => { t.hidden = !on; });
@@ -174,6 +197,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   }
 
   async function toggle(row, mark) {
+    if (gone(row)) return;
     const story_id = row.dataset.story;
     const on = row.querySelector(`[data-tag="${mark}"]`).hidden;
     paint(story_id, mark, on);
@@ -192,10 +216,13 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
       if (!fresh) return;
       fresh.hidden = old.hidden;
       old.replaceWith(fresh);
+      const row = document.getElementById("r" + old.id.slice(1));
+      setOp(row, row.op);      // 確認済みの表示を付け直す
     });
   }
 
   async function fetchBody(row) {
+    if (gone(row)) return;
     const story = row.dataset.story, f = detail(row).querySelector(".fetch");
     if (!f) return say(`本文は保存済みか、取りに行けない記事です: ${heading(row)}`);
     const buttons = [...pane.querySelectorAll(`section[data-story="${story}"] .fetch button`)];
@@ -214,12 +241,12 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     if (e.target.closest("input, textarea, select, [contenteditable]")) return;
     // 日本語入力がオンだと key が Process になるので、キーの位置で判断する
     const key = e.key === "Process" ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
-    const down = () => cur && select(near(cur, 1) || cur), up = () => cur && select(near(cur, -1) || cur);
+    const down = () => select(step(cur, 1)), up = () => select(step(cur, -1));
     const act = {
       arrowdown: down, n: down, arrowup: up, p: up,
-      a: () => cur && decide(cur, 1), r: () => cur && decide(cur, 0), u: undo, x: () => cur && discard(cur),
-      s: () => cur && toggle(cur, "star"), d: () => cur && toggle(cur, "later"),
-      f: () => cur && fetchBody(cur),
+      a: () => decide(cur, 1), r: () => decide(cur, 0), u: undo, x: () => discard(cur),
+      s: () => toggle(cur, "star"), d: () => toggle(cur, "later"),
+      f: () => fetchBody(cur),
     }[key];
     if (!act) return;
     e.preventDefault();
@@ -238,9 +265,10 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     else decide(row, Number(f.elements.accept.value));
   });
 
-  document.querySelector(".list").addEventListener("click", e => {
+  document.querySelector(".split").addEventListener("click", e => {
     const row = e.target.closest(".row");
     if (row && !e.target.closest("form")) select(row);
+    if (e.target.closest(".undo")) undo();
   });
 
   window.addEventListener("beforeunload", e => { if (sending) e.preventDefault(); });
