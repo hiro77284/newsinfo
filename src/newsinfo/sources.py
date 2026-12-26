@@ -35,6 +35,7 @@ class SourceDef:
     reliability: str | None = None
     paywall: str = "none"
     fetch_body: bool = True
+    fetch_manual: bool = True  # 画面の「本文を取得」で取りに行けるか（サーバからの取得を断るサイトは False）
     interval_min: int = 60
     domains: list[str] = field(default_factory=list)       # example.com（サブドメインも含む）
     url_prefixes: list[str] = field(default_factory=list)  # note.com/someone のようにパスで区別する場合
@@ -100,6 +101,7 @@ def load_sources(path: Path) -> list[SourceDef]:
             id=sid, name=s.get("name") or sid, kind=kind, lang=s.get("lang"),
             primary=bool(s.get("primary", False)), reliability=s.get("reliability"),
             paywall=paywall, fetch_body=bool(fetch.get("body", True)),
+            fetch_manual=bool(fetch.get("manual", True)),
             interval_min=_interval(fetch.get("interval")),
             domains=[d.lower().removeprefix("www.") for d in s.get("domains") or []],
             url_prefixes=[p.lower().removeprefix("https://").removeprefix("http://").removeprefix("www.").rstrip("/")
@@ -127,15 +129,16 @@ def sync_sources(conn: sqlite3.Connection, defs: list[SourceDef]) -> None:
     ids = {d.id for d in defs}
     for d in defs:
         conn.execute(
-            """INSERT INTO sources (id, name, kind, lang, primary_src, reliability, paywall, fetch_body,
+            """INSERT INTO sources (id, name, kind, lang, primary_src, reliability, paywall, fetch_body, fetch_manual,
                  interval_min, notes, exclude_urls, auto, enabled, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?)
                ON CONFLICT(id) DO UPDATE SET name=excluded.name, kind=excluded.kind, lang=excluded.lang,
                  primary_src=excluded.primary_src, reliability=excluded.reliability, paywall=excluded.paywall,
-                 fetch_body=excluded.fetch_body, interval_min=excluded.interval_min, notes=excluded.notes,
+                 fetch_body=excluded.fetch_body, fetch_manual=excluded.fetch_manual, interval_min=excluded.interval_min, notes=excluded.notes,
                  exclude_urls=excluded.exclude_urls,
                  auto=0, enabled=excluded.enabled, updated_at=excluded.updated_at""",
             (d.id, d.name, d.kind, d.lang, int(d.primary), d.reliability, d.paywall, int(d.fetch_body),
+             int(d.fetch_manual),
              d.interval_min, d.notes, json.dumps(d.exclude_urls) if d.exclude_urls else None,
              int(d.enabled), now, now))
         for key in d.domains + d.url_prefixes:

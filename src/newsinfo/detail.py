@@ -132,7 +132,8 @@ class Describer:
                                      AND EXISTS (SELECT 1 FROM article_versions v WHERE v.article_id=a.id)
                                    ORDER BY (a.id = ?) DESC, COALESCE(a.published_at, a.first_seen_at) LIMIT 1""",
                                 (r["id"], r["lead_article_id"])).fetchone()
-        lead = self.conn.execute("SELECT id, url, kind, fetch_error FROM articles WHERE id=?",
+        lead = self.conn.execute("""SELECT a.id, a.url, a.kind, a.fetch_error, COALESCE(s.fetch_manual, 1) AS fetch_manual
+                                    FROM articles a LEFT JOIN sources s ON s.id=a.source_id WHERE a.id=?""",
                                  (r["lead_article_id"],)).fetchone()
         text = latest_version(self.conn, src["id"])["body"] if src and self.full else ""
         head = r["title"] or ""
@@ -143,4 +144,5 @@ class Describer:
                 # 本文がどの記事にもなければ、代表記事の本文を取りに行ける
                 "fetch_id": lead["id"] if lead and not src and lead["kind"] != "sns_post"
                 and lead["url"].startswith(("http://", "https://")) else None,
+                "fetch_blocked": bool(lead) and not lead["fetch_manual"],     # 台帳で fetch.manual: false
                 "fetch_error": fetch_error_ja(lead["fetch_error"]) if lead and lead["fetch_error"] else None}

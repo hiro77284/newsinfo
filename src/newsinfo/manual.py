@@ -96,7 +96,8 @@ def fetch_article(conn: sqlite3.Connection, cfg: Config, article_id: int, client
     見出しだけの情報源（fetch.body: false）でも取りに行く。取れなかったときは「見出しのみ」のままにして、
     収集のタイマーが自動で再試行しないようにする。
     """
-    a = conn.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    a = conn.execute("""SELECT a.*, COALESCE(s.fetch_manual, 1) AS fetch_manual FROM articles a
+                        LEFT JOIN sources s ON s.id=a.source_id WHERE a.id=?""", (article_id,)).fetchone()
     if not a:
         raise ValueError(f"記事 {article_id} がありません")
     if a["discarded_at"]:
@@ -105,6 +106,8 @@ def fetch_article(conn: sqlite3.Connection, cfg: Config, article_id: int, client
         raise ValueError("この記事は本文を取りに行けません")
     if latest_version(conn, article_id):     # 二度押し・ほかの画面で取得済み
         return a["status"], None
+    if not a["fetch_manual"]:                # 台帳で fetch.manual: false
+        raise ValueError("サーバからの取得を断るサイトなので、本文を取りに行けません")
     fetch_one_body(conn, cfg, client, DomainThrottle(0), CollectStats(), RawStore(cfg.raw_dir), a, origin="request")
     if latest_version(conn, article_id):
         # 取りに行っている間に、ほかの記事群にまとめられていることがあるので読み直す
