@@ -12,7 +12,7 @@ from newsinfo.manual import add_url  # noqa: E402
 from newsinfo.runner import CollectStats, DomainThrottle, collect_feeds, fetch_bodies  # noqa: E402
 from newsinfo.rawstore import RawStore  # noqa: E402
 from newsinfo.stories import _merge, assign_stories, marks_of, set_mark, set_title  # noqa: E402
-from newsinfo.themes import assign_cases, decide, delete_case, create_case  # noqa: E402
+from newsinfo.themes import assign_cases, create_case, decide, delete_case  # noqa: E402
 from newsinfo.watchlist import tag_story  # noqa: E402
 
 from conftest import fixture, mock_client  # noqa: E402
@@ -57,7 +57,7 @@ def test_discard_and_restore_story(web, conn):  # noqa: F811
     assert story_of(conn, ids["ja"]) is None
     new = art(conn, "https://bbc.com/news/new", "まったく別の新しい記事の見出し")
     assign_stories(conn)
-    assert story_of(conn, new) > sid or sid != story_of(conn, new)
+    assert story_of(conn, new) != sid
 
     r = c.post(f"/a/{ids['ja']}/restore", follow_redirects=False)
     assert r.headers["location"].startswith(f"/g/{sid}?")     # 同じ番号で戻る
@@ -86,6 +86,7 @@ def test_discard_one_of_group(web, conn):  # noqa: F811
     lead = conn.execute("SELECT lead_article_id FROM stories WHERE id=?", (sid,)).fetchone()[0]
     assert lead == copy                                       # 一次情報源
     save_result(conn, sid, "extract", "m", {"summary_ja": "転載の要旨"}, None)
+    conn.commit()
     r = c.post(f"/a/{copy}/discard", follow_redirects=False)
     assert r.headers["location"].startswith(f"/g/{sid}?")
     s = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
