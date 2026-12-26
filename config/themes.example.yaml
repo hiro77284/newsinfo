@@ -11,8 +11,8 @@
 #   entities   注目対象台帳（watchlist.yaml）の id。記事群に出てくれば 1つ 2点（4点まで）
 #   feeds      "情報源id:ラベル"（sources.yaml の feeds の label）か URL。このフィードの記事は自動で付ける
 #   categories LLM の分野判定。当たれば自動で付ける。使える分野:
-#              国際政治、国内政治、経済・企業、安全保障・軍事、社会・事件、科学・技術、
-#              教育・文化、歴史・考古、環境・災害、健康・医療、スポーツ・芸能、その他
+#              国際政治、国内政治、経済・企業、経営・マーケティング、安全保障・軍事、
+#              社会・事件、科学・技術、教育・文化、歴史・考古、環境・災害、健康・医療、スポーツ・芸能、その他
 #   keywords.any・feeds・categories・entities のどれか1つは必要。
 #   「国際政治」のようにキーワードを並べきれない広いテーマは feeds と categories で作る（下の例）。
 #
@@ -70,6 +70,20 @@ themes:
       any: [移民, 難民, 外国人労働者, 入管, 出入国在留管理, 育成就労, 技能実習, 特定技能, 不法滞在, 外国人政策,
             immigration, immigrants, migrants, migration, asylum, refugees, deportation]
     entities: [org:isa]
+
+  - id: business
+    name: ビジネス
+    # 企業の経営戦略、経営環境の問題、マーケティング。主に LLM の分野判定で付け、判定から漏れた記事をキーワードで拾う。
+    # 景気・株価・為替など経済全体の話は対象にしない（それも読むなら categories に 経済・企業 を足す）
+    categories: [経営・マーケティング]
+    keywords:
+      any: [経営戦略, 経営計画, 経営環境, 経営課題, 経営統合, 経営再建, 経営不振, 経営破綻, 事業再編, 事業撤退, 事業承継,
+            新規事業, ビジネスモデル, 企業買収, M&A, TOB, 企業統治, コーポレートガバナンス, 物言う株主, 希望退職, 人員削減, 人手不足,
+            後継者不足, 価格転嫁, マーケティング, ブランド戦略, 販売戦略, 価格戦略, 広告戦略, 消費者ニーズ,
+            business strategy, corporate strategy, business model, corporate governance, activist investor,
+            merger, takeover, buyout, restructuring, layoffs, job cuts, bankruptcy,
+            marketing, rebrand, rebranding, advertisers, ad campaign]
+    threshold: {auto: 6, review: 3}   # 人手不足・merger などは政治や社会の記事にも出るので少し厳しめ
 
   - id: powerpoint
     name: PowerPoint

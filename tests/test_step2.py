@@ -165,6 +165,23 @@ def test_themes_example_loads():
     from newsinfo.themes import load_themes
     defs = load_themes(Path(__file__).parent.parent / "config" / "themes.example.yaml")
     keys = {d.key for d in defs}
-    assert keys == {"ukraine", "iran-israel", "eu", "language-education", "security", "immigration", "powerpoint"}
+    assert keys == {"ukraine", "iran-israel", "eu", "language-education", "security", "immigration", "business",
+                    "powerpoint"}
     pp = next(d for d in defs if d.key == "powerpoint")
     assert pp.kind == "reading" and pp.sources == ["note-tag-powerpoint"]
+
+
+def test_business_theme_scores():
+    """ビジネス: 分野判定で自動、判定から漏れてもキーワードが見出しにあれば確認待ち。経済全体の話は付けない."""
+    from pathlib import Path
+    from newsinfo.themes import load_themes, score_text
+    defs = load_themes(Path(__file__).parent.parent / "config" / "themes.example.yaml")
+    biz = next(d for d in defs if d.key == "business")
+
+    def score(title, body="", cats=None):
+        return score_text(biz.definition(), title, body, categories=cats).score
+
+    assert score("老舗百貨店が若者向けの売り場に改装", cats={"経営・マーケティング"}) >= biz.auto
+    assert biz.review <= score("A社とB社が経営統合で合意") < biz.auto
+    assert biz.review <= score("Retailer to close stores in restructuring") < biz.auto
+    assert score("日経平均が反発、円安も進む", "人手不足を示す統計も出た。", {"経済・企業"}) < biz.review
