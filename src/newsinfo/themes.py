@@ -301,12 +301,12 @@ def undo_decision(conn: sqlite3.Connection, case_id: int, story_id: int) -> bool
     cur = conn.execute("""UPDATE case_stories SET state='pending', decided_at=NULL
                           WHERE case_id=? AND story_id=? AND state IN ('accepted','rejected')""", (case_id, story_id))
     if cur.rowcount:
-        _refresh_last_story(conn, case_id)
+        refresh_last_story(conn, case_id)
     conn.commit()
     return bool(cur.rowcount)
 
 
-def _refresh_last_story(conn: sqlite3.Connection, case_id: int) -> None:
+def refresh_last_story(conn: sqlite3.Connection, case_id: int) -> None:
     conn.execute("""UPDATE cases SET last_story_at=(SELECT MAX(s.last_published_at) FROM case_stories cs
                       JOIN stories s ON s.id=cs.story_id WHERE cs.case_id=cases.id
                       AND cs.state IN ('auto','accepted')) WHERE id=?""", (case_id,))
@@ -380,7 +380,7 @@ def update_case(conn: sqlite3.Connection, case_id: int, keywords: list[str], exc
            UNION SELECT story_id FROM case_stories WHERE case_id=? AND state IN ('auto','pending')""",
         (since, case_id))]
     st = assign_cases(conn, story_ids=ids, case_ids=[case_id])
-    _refresh_last_story(conn, case_id)
+    refresh_last_story(conn, case_id)
     conn.commit()
     return st
 

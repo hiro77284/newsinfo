@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_macros.html" import mark_buttons %}
+{% from "_macros.html" import discard_button, mark_buttons %}
 {% block title %}確認待ち{% endblock %}
 {% block head %}
 <style>
@@ -32,7 +32,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（<span data-count="{{ b.id }}">{{ b.n }}</span>）</a>{% endfor %}
 </div>
 {% if rows %}
-<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>U</kbd> 直前の承認・却下を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む</p>
+<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 直前の承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む</p>
 <noscript><p class="msg">キー操作と右側の詳細表示には JavaScript が必要です。承認・却下は一覧のボタンでできます。</p></noscript>
 <div class="split">
 <div class="list">
@@ -56,7 +56,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     <div class="muted">{{ r.first_published_at | dt("full") }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}</div>
     <h2>{{ marked(d.title) if d.title else "(見出しなし)" }}</h2>
     {% if r.title_ja %}<div>{{ r.title_ja }}</div>{% endif %}
-    <div class="acts">{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }}</div>
+    <div class="acts">{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }} {{ discard_button(r.id, r.n_articles, ret, "X") }}</div>
     {% if r.summary_ja %}<h3>要旨（LLM）</h3><div>{{ r.summary_ja }}</div>{% endif %}
     <h3>分類の理由</h3>
     <div>「{{ r.cname }}」に {{ "%.0f"|format(r.score) }} 点 <span class="muted">（{{ "%.0f"|format(d.auto) }} 点以上なら自動で付く）</span></div>
@@ -74,7 +74,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   const rows = [...document.querySelectorAll(".row")];
   const pane = document.getElementById("pane"), statusBox = document.getElementById("status");
   const KEEP = "review:" + location.pathname + location.search.replace(/([?&])msg=[^&]*/, "");
-  const history = [];          // 取り消し用: 承認・却下した行（新しいものが後ろ）
+  const history = [];          // 取り消し用: 承認・却下・破棄の操作（新しいものが後ろ）
   const queue = new Map();     // 記事群ごとに、押した順に送る
   let cur = null, sending = 0;
 
@@ -124,33 +124,42 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     return p;
   }
 
-  async function decide(row, accept) {
-    const op = row.op = {};
-    const next = row === cur ? near(row, 1) || near(row, -1) : cur;
-    show(row, false);
-    history.push(row);
-    if (next !== cur) select(next);
-    say(`${accept ? "承認" : "却下"}: ${heading(row)}（U で取り消し）`);
-    const { case: case_id, story: story_id } = row.dataset;
-    const err = await send(story_id, "/decide", { case_id, story_id, accept });
+  // targets の行を一覧から消して送る。row は操作した行、undone は取り消すときの送り先と内容
+  async function settle(row, targets, label, url, data, undone) {
+    const op = { row, targets, undone };
+    targets.forEach(r => { r.op = op; show(r, false); });
+    history.push(op);
+    if (targets.includes(cur)) select(near(cur, 1) || near(cur, -1));
+    say(`${label}: ${heading(row)}（U で取り消し）`);
+    const err = await send(row.dataset.story, url, data);
     if (!err) return;
     say(`${err}: ${heading(row)}`, true);
     if (row.op !== op) return;   // そのあと取り消し済み
-    history.splice(history.lastIndexOf(row), 1);
-    show(row, true);
+    history.splice(history.indexOf(op), 1);
+    targets.forEach(r => show(r, true));
     if (!cur) select(row);
   }
 
-  async function undo() {
-    const row = history.pop();
-    if (!row) return say("取り消せる操作はありません");
-    const op = row.op = {};
-    show(row, true);
-    select(row);
-    say(`確認待ちに戻しました: ${heading(row)}`);
+  function decide(row, accept) {
     const { case: case_id, story: story_id } = row.dataset;
-    const err = await send(story_id, "/decide/undo", { case_id, story_id });
-    if (err) say(`${err}: ${heading(row)}`, true);
+    settle(row, [row], accept ? "承認" : "却下", "/decide", { case_id, story_id, accept },
+           ["/decide/undo", { case_id, story_id }]);
+  }
+
+  function discard(row) {      // 同じ記事群がほかのテーマでも確認待ちなら、その行も消える
+    const story_id = row.dataset.story;
+    settle(row, rows.filter(r => r.dataset.story === story_id && !r.hidden), "破棄", "/discard", { story_id },
+           ["/restore", { story_id }]);
+  }
+
+  async function undo() {
+    const op = history.pop();
+    if (!op) return say("取り消せる操作はありません");
+    op.targets.forEach(r => { r.op = null; show(r, true); });
+    select(op.row);
+    say(`確認待ちに戻しました: ${heading(op.row)}`);
+    const err = await send(op.row.dataset.story, ...op.undone);
+    if (err) say(`${err}: ${heading(op.row)}`, true);
   }
 
   function paint(story, mark, on) {   // 同じ記事群が複数のテーマで確認待ちのときは、すべての行に反映する
@@ -178,7 +187,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     const down = () => cur && select(near(cur, 1) || cur), up = () => cur && select(near(cur, -1) || cur);
     const act = {
       arrowdown: down, n: down, arrowup: up, p: up,
-      a: () => cur && decide(cur, 1), r: () => cur && decide(cur, 0), u: undo,
+      a: () => cur && decide(cur, 1), r: () => cur && decide(cur, 0), u: undo, x: () => cur && discard(cur),
       s: () => cur && toggle(cur, "star"), d: () => cur && toggle(cur, "later"),
     }[key];
     if (!act) return;
@@ -189,10 +198,11 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 
   document.addEventListener("submit", e => {
     const f = e.target;
-    if (!f.matches(".decide, .mark")) return;
+    if (!f.matches(".decide, .mark, .discard")) return;
     e.preventDefault();
     const row = f.closest(".row") || cur;
     if (f.matches(".mark")) toggle(row, f.elements.mark.value);
+    else if (f.matches(".discard")) discard(row);
     else decide(row, Number(f.elements.accept.value));
   });
 
