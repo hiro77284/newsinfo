@@ -94,7 +94,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     <h3>{{ "本文" if d.body else "本文の抜粋" if d.body_id else "フィードの説明文（本文は未保存）" }}</h3>
     {% if d.partial %}<p class="muted">冒頭だけ保存しています。全文は、元記事を Chrome で開いて拡張から送ると保存できます。</p>{% endif %}
     {% for e in d.body or d.excerpts %}<p class="ex">{{ marked(e) }}</p>{% else %}<p class="muted">本文も説明文もありません。</p>{% endfor %}
-    <p>{% if d.body_id %}<a href="/a/{{ d.body_id }}">本文を読む</a>　{% endif %}<a class="group" href="/g/{{ r.id }}" target="_blank">記事群 <kbd>G</kbd></a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a class="origin" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事 <kbd>O</kbd></a>{% endif %}</p>
+    <p>{% if d.body_id %}<a href="/a/{{ d.body_id }}">本文を読む</a>　{% endif %}<a class="group" href="/g/{{ r.id }}" target="_blank" rel="opener">記事群 <kbd>G</kbd></a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a class="origin" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事 <kbd>O</kbd></a>{% endif %}</p>
   </section>
   {% endfor %}
 </div>
