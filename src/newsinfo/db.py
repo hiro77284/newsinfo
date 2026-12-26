@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS article_versions (
   id INTEGER PRIMARY KEY,
   article_id INTEGER NOT NULL REFERENCES articles(id),
   fetched_at TEXT NOT NULL,
-  origin TEXT NOT NULL,                  -- auto / browser / manual
+  origin TEXT NOT NULL,                  -- auto / browser / manual / request（画面の操作で取得）
   body_hash TEXT NOT NULL,
   title TEXT,
   body TEXT NOT NULL,

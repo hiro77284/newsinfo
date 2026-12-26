@@ -87,6 +87,32 @@ def capture(conn: sqlite3.Connection, cfg: Config, url: str, *, title: str | Non
     return Captured(aid, status, new, saved, v["chars"] if v else 0)
 
 
+def fetch_article(conn: sqlite3.Connection, cfg: Config, article_id: int, client) -> tuple[str, str | None]:
+    """人が選んだ1記事の本文を取りに行く。(状態, 取れなかった理由) を返す.
+
+    見出しだけの情報源（fetch.body: false）でも取りに行く。取れなかったときは「見出しのみ」のままにして、
+    収集のタイマーが自動で再試行しないようにする。
+    """
+    a = conn.execute("SELECT * FROM articles WHERE id=?", (article_id,)).fetchone()
+    if not a:
+        raise ValueError(f"記事 {article_id} がありません")
+    if a["kind"] == "sns_post" or not re.match(r"https?://", a["url"]):
+        raise ValueError("この記事は本文を取りに行けません")
+    if latest_version(conn, article_id):     # 二度押し・ほかの画面で取得済み
+        return a["status"], None
+    fetch_one_body(conn, cfg, client, DomainThrottle(0), CollectStats(), RawStore(cfg.raw_dir), a, origin="request")
+    if latest_version(conn, article_id):
+        # 取りに行っている間に、ほかの記事群にまとめられていることがあるので読み直す
+        sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (article_id,)).fetchone()["story_id"]
+        if sid:
+            refresh_after_body(conn, sid, article_id)
+    elif a["status"] == "headline":
+        conn.execute("UPDATE articles SET status='headline' WHERE id=? AND status='failed'", (article_id,))
+    conn.commit()
+    now = conn.execute("SELECT status, fetch_error FROM articles WHERE id=?", (article_id,)).fetchone()
+    return now["status"], now["fetch_error"]
+
+
 def add_sns_post(conn: sqlite3.Connection, cfg: Config, *, platform: str, author_name: str, body: str,
                  handle: str | None = None, url: str | None = None, posted_at: str | None = None,
                  image: Path | None = None) -> tuple[int, bool]:

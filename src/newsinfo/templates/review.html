@@ -32,7 +32,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（<span data-count="{{ b.id }}">{{ b.n }}</span>）</a>{% endfor %}
 </div>
 {% if rows %}
-<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>U</kbd> 直前の承認・却下を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む</p>
+<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>U</kbd> 直前の承認・却下を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得</p>
 <noscript><p class="msg">キー操作と右側の詳細表示には JavaScript が必要です。承認・却下は一覧のボタンでできます。</p></noscript>
 <div class="split">
 <div class="list">
@@ -56,14 +56,17 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     <div class="muted">{{ r.first_published_at | dt("full") }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}</div>
     <h2>{{ marked(d.title) if d.title else "(見出しなし)" }}</h2>
     {% if r.title_ja %}<div>{{ r.title_ja }}</div>{% endif %}
-    <div class="acts">{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }}</div>
+    <div class="acts">{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }}
+      {% if d.fetch_id %}<form method="post" action="/a/{{ d.fetch_id }}/fetch" class="inline fetch"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub" title="この記事のページを開いて、本文を保存する">本文を取得 <kbd>F</kbd></button></form>{% endif %}</div>
+    {% if d.fetch_id and d.fetch_error %}<p class="muted">前回は本文を取れませんでした: {{ d.fetch_error }}。元記事を Chrome で開いて、拡張から送ると保存できます。</p>{% endif %}
     {% if r.summary_ja %}<h3>要旨（LLM）</h3><div>{{ r.summary_ja }}</div>{% endif %}
     <h3>分類の理由</h3>
     <div>「{{ r.cname }}」に {{ "%.0f"|format(r.score) }} 点 <span class="muted">（{{ "%.0f"|format(d.auto) }} 点以上なら自動で付く）</span></div>
     <ul>{% for x in d.reasons %}<li>{{ x.kind }}「{{ x.text }}」{% if x.where %} <span class="muted">{{ x.where }}</span>{% endif %}</li>{% endfor %}</ul>
-    <h3>{{ "本文の抜粋" if d.has_body else "フィードの説明文（本文は未保存）" }}</h3>
-    {% for e in d.excerpts %}<p class="ex">{{ marked(e) }}</p>{% else %}<p class="muted">本文も説明文もありません。</p>{% endfor %}
-    <p>{% if d.has_body %}<a href="/a/{{ r.lead_article_id }}">本文を読む</a>　{% endif %}<a href="/g/{{ r.id }}">記事群</a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事</a>{% endif %}</p>
+    <h3>{{ "本文" if d.body else "本文の抜粋" if d.body_id else "フィードの説明文（本文は未保存）" }}</h3>
+    {% if d.partial %}<p class="muted">冒頭だけ保存しています。全文は、元記事を Chrome で開いて拡張から送ると保存できます。</p>{% endif %}
+    {% for e in d.body or d.excerpts %}<p class="ex">{{ marked(e) }}</p>{% else %}<p class="muted">本文も説明文もありません。</p>{% endfor %}
+    <p>{% if d.body_id %}<a href="/a/{{ d.body_id }}">本文を読む</a>　{% endif %}<a href="/g/{{ r.id }}">記事群</a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事</a>{% endif %}</p>
   </section>
   {% endfor %}
 </div>
@@ -170,6 +173,32 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     if (err) { paint(story_id, mark, !on); say(`${err}: ${heading(row)}`, true); }
   }
 
+  async function reload(story) {   // 右側の詳細を、保存した本文つきのものに差し替える
+    await queue.get(story);        // 印の変更などが済んでから読む
+    const r = await fetch(`/review?story=${story}`);
+    if (!r.ok) throw new Error(r.status);
+    const page = new DOMParser().parseFromString(await r.text(), "text/html");
+    pane.querySelectorAll(`section[data-story="${story}"]`).forEach(old => {
+      const fresh = page.getElementById(old.id);
+      if (!fresh) return;
+      fresh.hidden = old.hidden;
+      old.replaceWith(fresh);
+    });
+  }
+
+  async function fetchBody(row) {
+    const story = row.dataset.story, f = detail(row).querySelector(".fetch");
+    if (!f) return say(`本文は保存済みか、取りに行けない記事です: ${heading(row)}`);
+    const buttons = [...pane.querySelectorAll(`section[data-story="${story}"] .fetch button`)];
+    if (buttons[0].disabled) return;   // 取得中
+    buttons.forEach(b => { b.disabled = true; });
+    say(`本文を取りに行っています: ${heading(row)}`);
+    const err = await send("fetch", f.getAttribute("action"), {});   // 続けて押しても1件ずつ取りに行く
+    try { await reload(story); } catch { buttons.forEach(b => { b.disabled = false; }); }
+    if (err) say(`${err}: ${heading(row)}`, true);
+    else say(`本文を保存しました: ${heading(row)}`);
+  }
+
   document.addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     if (e.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -180,6 +209,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
       arrowdown: down, n: down, arrowup: up, p: up,
       a: () => cur && decide(cur, 1), r: () => cur && decide(cur, 0), u: undo,
       s: () => cur && toggle(cur, "star"), d: () => cur && toggle(cur, "later"),
+      f: () => cur && fetchBody(cur),
     }[key];
     if (!act) return;
     e.preventDefault();
@@ -189,10 +219,11 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 
   document.addEventListener("submit", e => {
     const f = e.target;
-    if (!f.matches(".decide, .mark")) return;
+    if (!f.matches(".decide, .mark, .fetch")) return;
     e.preventDefault();
     const row = f.closest(".row") || cur;
-    if (f.matches(".mark")) toggle(row, f.elements.mark.value);
+    if (f.matches(".fetch")) fetchBody(row);
+    else if (f.matches(".mark")) toggle(row, f.elements.mark.value);
     else decide(row, Number(f.elements.accept.value));
   });
 

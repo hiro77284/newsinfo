@@ -7,13 +7,17 @@ import httpx
 import pytest
 
 pytest.importorskip("fastapi")
+from fastapi.testclient import TestClient  # noqa: E402
 
 from newsinfo.detail import excerpts  # noqa: E402
 from newsinfo.llm import LlmConfig, LlmStats, OllamaClient, is_foreign_title, run_titles, title_ja  # noqa: E402
+from newsinfo.rawstore import RawStore  # noqa: E402
+from newsinfo.runner import CollectStats, DomainThrottle, fetch_bodies, make_client  # noqa: E402
 from newsinfo.stories import _merge, assign_stories, marks_of, set_mark, set_title  # noqa: E402
 from newsinfo.themes import assign_cases  # noqa: E402
+from newsinfo.web import create_app  # noqa: E402
 
-from test_step2 import art, story_of  # noqa: E402
+from test_step2 import BODY_EU, art, story_of  # noqa: E402
 from test_web import web  # noqa: E402,F401
 
 JS = {"accept": "application/json"}
@@ -131,3 +135,50 @@ def test_title_translation(web, conn):  # noqa: F811
     set_title(conn, ids["eu"], "EU deal")
     assert title_ja(conn, sid, "EU deal") is None
     assert run() == (1, 0) and title_ja(conn, sid, "EU deal") == "新しい見出し"
+
+
+def test_fetch_body(web, conn, cfg):  # noqa: F811
+    """見出しだけの情報源でも、選んだ1記事の本文を取りに行ける。断られたら見出しのみのまま、自動では再試行しない."""
+    calls = []
+    page = f"<html><body><article>{''.join(f'<p>第{i}段落。{BODY_EU}</p>' for i in range(3))}</article></body></html>"
+
+    def handler(req):
+        calls.append(str(req.url))
+        code = {"/ok": 200, "/gone": 404}.get(req.url.path, 403)
+        return httpx.Response(code, content=page.encode(), headers={"content-type": "text/html; charset=utf-8"})
+
+    c = TestClient(create_app(cfg, fetch_transport=httpx.MockTransport(handler)))
+    uk = conn.execute("SELECT id FROM cases WHERE theme_key='ukraine'").fetchone()[0]
+    ids = {k: art(conn, f"https://example-wire.com/{k}", f"ウクライナ {k} の見通し", source="wire")
+           for k in ("ok", "ng", "gone")}
+    assign_stories(conn)
+    assign_cases(conn)
+
+    def section(aid, url="/review"):
+        return re.search(rf'<section id="d-{uk}-{story_of(conn, aid)}".*?</section>', c.get(url).text, re.S).group(0)
+
+    def row(aid):
+        return conn.execute("SELECT status, fetch_error FROM articles WHERE id=?", (aid,)).fetchone()
+
+    assert f'action="/a/{ids["ok"]}/fetch"' in section(ids["ok"])
+    r = c.post(f"/a/{ids['ok']}/fetch", headers=JS)
+    assert r.status_code == 200 and r.json() == {"ok": True, "msg": "本文を保存しました"}
+    assert row(ids["ok"])["status"] == "ok"
+    d = section(ids["ok"], f"/review?story={story_of(conn, ids['ok'])}")       # 差し替え用: 全文が出る
+    assert "<h3>本文</h3>" in d and d.count("<mark>ウクライナ</mark>への支援") == 9 and "/fetch" not in d
+    assert "本文の抜粋" in section(ids["ok"]) and f'href="/a/{ids["ok"]}"' in section(ids["ok"])
+    assert "画面の操作で取得" in c.get(f"/a/{ids['ok']}").text
+    assert c.post(f"/a/{ids['ok']}/fetch", headers=JS).json()["ok"] and len(calls) == 1     # 二度押しでは取り直さない
+
+    r = c.post(f"/a/{ids['ng']}/fetch", headers=JS)
+    assert r.status_code == 502 and "断りました（HTTP 403）" in r.json()["msg"]
+    assert tuple(row(ids["ng"])) == ("headline", "HTTP 403")
+    d = section(ids["ng"])
+    assert "前回は本文を取れませんでした" in d and "拡張から送る" in d and "/fetch" in d
+    r = c.post(f"/a/{ids['gone']}/fetch", headers=JS)
+    assert "ページがありません" in r.json()["msg"] and row(ids["gone"])["status"] == "deleted"
+    n = len(calls)
+    stats = CollectStats()
+    fetch_bodies(conn, cfg, make_client(cfg, httpx.MockTransport(handler)), DomainThrottle(0), stats, RawStore(cfg.raw_dir))
+    assert len(calls) == n
+    assert c.post("/a/99999/fetch", headers=JS).status_code == 400

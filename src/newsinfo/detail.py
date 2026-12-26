@@ -6,6 +6,7 @@ import re
 import sqlite3
 import unicodedata
 
+from .store import latest_version
 from .stories import story_text
 from .themes import DEFAULT_AUTO, _nfkc, _pattern
 
@@ -83,11 +84,28 @@ def excerpts(body: str, words: list[str]) -> list[list[Segment]]:
     return out
 
 
-class Describer:
-    """確認待ちの1行（case_stories と cases.definition を含む）から、右側に出す内容を作る."""
+def fetch_error_ja(err: str) -> str:
+    """本文を取れなかった理由（articles.fetch_error）を、画面に出す文にする."""
+    if err in ("HTTP 404", "HTTP 410"):
+        return f"記事のページがありません（{err}）"
+    if err in ("HTTP 401", "HTTP 402", "HTTP 403", "HTTP 429", "HTTP 451"):
+        return f"サイトがサーバからの取得を断りました（{err}）"
+    if err.startswith("HTTP "):
+        return f"サイトがエラーを返しました（{err}）"
+    if err == "本文が見つからない" or err.startswith("抽出失敗"):
+        return "ページは開けましたが、本文を取り出せませんでした"
+    return f"サイトに接続できませんでした（{err}）"
 
-    def __init__(self, conn: sqlite3.Connection):
+
+class Describer:
+    """確認待ちの1行（case_stories と cases.definition を含む）から、右側に出す内容を作る.
+
+    full=True なら、保存した本文の全文も付ける。
+    """
+
+    def __init__(self, conn: sqlite3.Connection, full: bool = False):
         self.conn = conn
+        self.full = full
         self.entities = {r["id"]: (r["name"], json.loads(r["names"]))
                          for r in conn.execute("SELECT id, name, names FROM watch_entities")}
 
@@ -109,9 +127,20 @@ class Describer:
                 where = ["見出し"] * bool(p.search(t)) + [f"本文 {n} 回"] * bool(n)
                 reasons.append({"kind": "キーワード", "text": hit, "where": "・".join(where)})
                 words.append(hit)
-        has_body = self.conn.execute("""SELECT 1 FROM article_versions v JOIN articles a ON a.id=v.article_id
-                                        WHERE a.story_id=? LIMIT 1""", (r["id"],)).fetchone() is not None
+        # 本文のある記事のうち、story_text が使うもの（代表記事を優先）
+        src = self.conn.execute("""SELECT a.id, a.status FROM articles a WHERE a.story_id=?
+                                     AND EXISTS (SELECT 1 FROM article_versions v WHERE v.article_id=a.id)
+                                   ORDER BY (a.id = ?) DESC, COALESCE(a.published_at, a.first_seen_at) LIMIT 1""",
+                                (r["id"], r["lead_article_id"])).fetchone()
+        lead = self.conn.execute("SELECT id, url, kind, fetch_error FROM articles WHERE id=?",
+                                 (r["lead_article_id"],)).fetchone()
+        text = latest_version(self.conn, src["id"])["body"] if src and self.full else ""
         head = r["title"] or ""
         return {"reasons": reasons, "auto": float(json.loads(r["definition"]).get("auto", DEFAULT_AUTO)),
                 "title": highlight(head, find_spans(head, words)), "excerpts": excerpts(body, words),
-                "has_body": has_body}
+                "body_id": src["id"] if src else None, "partial": bool(src) and src["status"] == "partial",
+                "body": [highlight(p, find_spans(p, words)) for p in text.splitlines() if p.strip()],
+                # 本文がどの記事にもなければ、代表記事の本文を取りに行ける
+                "fetch_id": lead["id"] if lead and not src and lead["kind"] != "sns_post"
+                and lead["url"].startswith(("http://", "https://")) else None,
+                "fetch_error": fetch_error_ja(lead["fetch_error"]) if lead and lead["fetch_error"] else None}
