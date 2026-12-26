@@ -16,7 +16,7 @@
 #                links は RSS がないサイト用。一覧ページの HTML から link_pattern（正規表現）に合うリンクを記事とみなす。
 #                date_pattern に名前付きグループ (?P<date>YYYYMMDD) を書くと、URL から公開日を取る
 #                skip_urls（正規表現の一覧）に合う URL の記事は、見出しも含めて取り込まない（短い速報など）
-#   exclude_urls 本文を取りに行かない URL の正規表現（動画ページなど）。見出し・URL だけ残す
+#   exclude_urls 本文を取りに行かない URL の正規表現（動画ページなど）。見出し・URL だけ残し、「本文を取得」も無効にする
 #
 # 「要確認」のフィードは 2026-12 時点で提供状況を確かめられていないもの。
 # `newsinfo check-sources` で取得できるかを確かめ、使えないものは enabled: false にする。
@@ -45,7 +45,7 @@ sources:
     primary: true
     reliability: high
     domains: [bbc.co.uk, bbc.com]
-    fetch: {interval: 1h, body: true, manual: false}   # ボタンでの取得は断られる（2026-12-26 利用者が確認）
+    fetch: {interval: 1h, body: true}
     exclude_urls: ["/news/videos/", "/sounds/", "/iplayer/", "/news/live/"]   # 動画・音声・ライブ更新のページ
     feeds:
       - {url: "https://feeds.bbci.co.uk/news/world/rss.xml", label: World}

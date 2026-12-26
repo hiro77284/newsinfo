@@ -64,8 +64,8 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     <h2>{{ marked(d.title) if d.title else "(見出しなし)" }}</h2>
     {% if r.title_ja %}<div>{{ r.title_ja }}</div>{% endif %}
     <div class="acts">{{ result("U") }}{{ decide(r, 1, "承認", "A") }} {{ decide(r, 0, "却下", "R") }} {{ mark_buttons(r.id, r.marks, ret, {"star": "S", "later": "D"}) }} {{ discard_button(r.id, r.n_articles, ret, "X") }}
-      {% if d.fetch_id and d.fetch_blocked %}<button type="button" class="sub nofetch" disabled title="サーバからの取得を断るサイトです">本文を取得 <kbd>F</kbd></button>{% elif d.fetch_id %}<form method="post" action="/a/{{ d.fetch_id }}/fetch" class="inline fetch"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub" title="この記事のページを開いて、本文を保存する">本文を取得 <kbd>F</kbd></button></form>{% endif %}</div>
-    {% if d.fetch_id and d.fetch_blocked %}<p class="muted">サーバからの取得を断るサイトなので、本文を取りに行けません。元記事を Chrome で開いて、拡張から送ると保存できます。</p>
+      {% if d.fetch_id and d.fetch_blocked %}<button type="button" class="sub nofetch" disabled title="{{ d.fetch_blocked[1] }}">本文を取得 <kbd>F</kbd></button>{% elif d.fetch_id %}<form method="post" action="/a/{{ d.fetch_id }}/fetch" class="inline fetch"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub" title="この記事のページを開いて、本文を保存する">本文を取得 <kbd>F</kbd></button></form>{% endif %}</div>
+    {% if d.fetch_id and d.fetch_blocked %}<p class="muted">{{ d.fetch_blocked[1] }}。{% if d.fetch_blocked[0] == "site" %}元記事を Chrome で開いて、拡張から送ると保存できます。{% endif %}</p>
     {% elif d.fetch_id and d.fetch_error %}<p class="muted">前回は本文を取れませんでした: {{ d.fetch_error }}。元記事を Chrome で開いて、拡張から送ると保存できます。</p>{% endif %}
     {% if r.summary_ja %}<h3>要旨（LLM）</h3><div>{{ r.summary_ja }}</div>{% endif %}
     <h3>分類の理由</h3>
@@ -226,7 +226,8 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   async function fetchBody(row) {
     if (gone(row)) return;
     const story = row.dataset.story, f = detail(row).querySelector(".fetch");
-    if (detail(row).querySelector(".nofetch")) return say(`サーバからの取得を断るサイトなので、本文を取りに行けません: ${heading(row)}`);
+    const off = detail(row).querySelector(".nofetch");
+    if (off) return say(`${off.title}: ${heading(row)}`);
     if (!f) return say(`本文は保存済みか、取りに行けない記事です: ${heading(row)}`);
     const buttons = [...pane.querySelectorAll(`section[data-story="${story}"] .fetch button`)];
     if (buttons[0].disabled) return;   // 取得中
