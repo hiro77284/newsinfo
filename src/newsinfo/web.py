@@ -256,7 +256,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                      ON c.id=cs.case_id WHERE cs.story_id=s.id AND cs.state IN ('auto','accepted') AND c.kind='event')
                    ORDER BY s.n_sources DESC, s.n_articles DESC, s.first_published_at DESC LIMIT 12""",
                 (d1,)).fetchall()
-            n_pending = conn.execute("SELECT COUNT(*) FROM case_stories WHERE state='pending'").fetchone()[0]
+            n_pending = conn.execute("SELECT COUNT(DISTINCT story_id) FROM case_stories WHERE state='pending'").fetchone()[0]
             n_articles = conn.execute("SELECT COUNT(*) FROM articles WHERE first_seen_at >= ?", (d1,)).fetchone()[0]
             failing = conn.execute("SELECT * FROM feeds WHERE enabled=1 AND fail_count >= 3").fetchall()
             return render(request, "home.html", cases=cases, top=with_extract(conn, top), n_pending=n_pending,
@@ -412,23 +412,26 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             return back(f"/c/{parent['theme_key'] or parent['id']}" if parent else "/", f"事案「{c['name']}」を削除しました")
 
     @app.post("/decide")
-    def decide_post(request: Request, case_id: int = Form(...), story_id: int = Form(...), accept: int = Form(...),
-                    ret: str = Form("")):
+    def decide_post(request: Request, case_id: list[int] = Form(...), story_id: int = Form(...),
+                    accept: int = Form(...), ret: str = Form("")):
+        """記事群をテーマ・事案に付ける・外す。確認待ちの画面からは、複数のテーマ・事案をまとめて受け取る."""
         with db() as conn:
-            c = conn.execute("SELECT name FROM cases WHERE id=?", (case_id,)).fetchone()
-            if not c:
+            names = [r["name"] for i in case_id for r in conn.execute("SELECT name FROM cases WHERE id=?", (i,))]
+            if len(names) < len(case_id):
                 return done(request, "/", "エラー: テーマ・事案が見つかりません", 404)
             if not conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone():
                 return done(request, _safe_ret(ret, "/"), f"エラー: 記事群 {story_id} が見つかりません"
                             "（破棄したか、ほかの記事群にまとめられた可能性があります。画面を読み込み直してください）", 404)
-            decide(conn, case_id, story_id, accept=bool(accept))
+            for i in case_id:
+                decide(conn, i, story_id, accept=bool(accept))
         word = "付けました" if accept else "外しました"
-        return done(request, _safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{c['name']}」に{word}")
+        return done(request, _safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{'」「'.join(names)}」に{word}"
+                    if accept else f"記事群 {story_id} を「{'」「'.join(names)}」から{word}")
 
     @app.post("/decide/undo")
-    def decide_undo(request: Request, case_id: int = Form(...), story_id: int = Form(...), ret: str = Form("")):
+    def decide_undo(request: Request, case_id: list[int] = Form(...), story_id: int = Form(...), ret: str = Form("")):
         with db() as conn:
-            ok = undo_decision(conn, case_id, story_id)
+            ok = all([undo_decision(conn, i, story_id) for i in case_id])
         return done(request, _safe_ret(ret, "/review"), f"記事群 {story_id} を確認待ちに戻しました" if ok
                     else f"エラー: 記事群 {story_id} は確認待ちに戻せませんでした（画面を読み込み直してください）", 409)
 
@@ -463,19 +466,22 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
     def review_page(request: Request, case: str = "", story: int = 0):
         """story を指定すると、その記事群だけを本文の全文つきで出す（本文を取得したあと、画面の詳細を差し替えるため）."""
         with db() as conn:
-            where, params = "", []
             c = resolve_case(conn, case) if case else None
-            if c:
-                where, params = "AND cs.case_id=?", [c["id"]]
             state = "cs.state='pending'"
             if story:    # 開いている間に自動で付いた・承認したものも出せるように、状態は問わない
-                state, where, params = "cs.story_id=?", "", [story]
+                c, where, params = None, "cs.story_id=?", [story]
+            elif c:      # ほかのテーマの確認待ちにもなっている記事群は、その候補も合わせて出す
+                where, params = f"{state} AND cs.case_id=?", [c["id"]]
+            else:
+                where, params = state, []
+            # 記事群ごとに1行。候補が複数あれば、番号の小さいテーマ・事案の見出しの下に出す
             rows = conn.execute(
-                f"""SELECT s.*, cs.case_id, cs.state, cs.score, cs.reason, c.name AS cname, c.definition, a.url, src.name AS src
-                    FROM case_stories cs JOIN cases c ON c.id=cs.case_id JOIN stories s ON s.id=cs.story_id
+                f"""SELECT s.*, MIN(cs.case_id) AS case_id, a.url, src.name AS src
+                    FROM case_stories cs JOIN stories s ON s.id=cs.story_id
                     LEFT JOIN articles a ON a.id=s.lead_article_id LEFT JOIN sources src ON src.id=a.source_id
-                    WHERE {state} {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT {REVIEW_LIMIT}""",
+                    WHERE {where} GROUP BY s.id ORDER BY MIN(cs.case_id), s.first_published_at DESC LIMIT {REVIEW_LIMIT}""",
                 params).fetchall()
+            total = conn.execute(f"SELECT COUNT(DISTINCT story_id) FROM case_stories cs WHERE {where}", params).fetchone()[0]
             by_case = conn.execute("""SELECT c.id, c.theme_key, c.name, COUNT(*) AS n FROM case_stories cs
                                       JOIN cases c ON c.id=cs.case_id WHERE cs.state='pending'
                                       GROUP BY c.id ORDER BY c.id""").fetchall()
@@ -483,8 +489,10 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             items = with_extract(conn, rows)
             for r in items:
                 r["title_ja"] = title_ja(conn, r["id"], r["title"])
-                r["detail"] = describe(r)
-            total = sum(b["n"] for b in by_case if not c or b["id"] == c["id"])
+                r["detail"] = describe(r, conn.execute(
+                    f"""SELECT cs.*, c.name AS cname, c.definition FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                        WHERE cs.story_id=? {"" if story else f"AND {state}"} ORDER BY cs.case_id = ? DESC, cs.case_id""",
+                    (r["id"], r["case_id"])).fetchall())
             return render(request, "review.html", rows=items, by_case=by_case, cur=c, total=total)
 
     # ---------- 記事群 ----------

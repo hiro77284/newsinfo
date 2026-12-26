@@ -57,7 +57,7 @@ def state(conn, uk, sid):
 def test_detail(pend):
     c, uk, sid = pend
     html = c.get("/review?case=ukraine").text
-    d = unescape(re.search(rf'<section id="d-{uk}-{sid}".*?</section>', html, re.S).group(0))
+    d = unescape(re.search(rf'<section id="d-{sid}".*?</section>', html, re.S).group(0))
     assert "キーワード「ウクライナ」" in d and "本文 3 回" in d and "（20 点以上なら自動で付く）" in d
     assert "<mark>ウクライナ</mark>への支援" in d and "本文の抜粋" in d
 
@@ -69,7 +69,7 @@ def test_headline_only_uses_summary(pend, conn):
     assign_stories(conn)
     assign_cases(conn)
     html = c.get("/review").text
-    d = re.search(rf'<section id="d-{uk}-{story_of(conn, aid)}".*?</section>', html, re.S).group(0)
+    d = re.search(rf'<section id="d-{story_of(conn, aid)}".*?</section>', html, re.S).group(0)
     assert "フィードの説明文" in d and "&lt;b&gt;声明" in d and "本文を読む" not in d
 
 
@@ -157,7 +157,7 @@ def test_fetch_body(web, conn, cfg):  # noqa: F811
     assign_cases(conn)
 
     def section(aid, url="/review"):
-        return re.search(rf'<section id="d-{uk}-{story_of(conn, aid)}".*?</section>', c.get(url).text, re.S).group(0)
+        return re.search(rf'<section id="d-{story_of(conn, aid)}".*?</section>', c.get(url).text, re.S).group(0)
 
     def row(aid):
         return conn.execute("SELECT status, fetch_error FROM articles WHERE id=?", (aid,)).fetchone()
@@ -224,3 +224,35 @@ def test_fetch_disabled_for_excluded_url(web, conn, cfg):  # noqa: F811
     r = c.post(f"/a/{video}/fetch", headers=JS)
     assert r.status_code == 400 and "本文のないページ" in r.json()["msg"] and not calls
     assert f"/a/{page}/fetch" in c.get(f"/review?story={story_of(conn, page)}").text
+
+
+def test_story_with_two_candidates_is_one_row(web, conn):  # noqa: F811
+    """複数のテーマの確認待ちになった記事群は1行にまとめ、候補をまとめて・別々に決められる."""
+    c, ids = web
+    sid = story_of(conn, ids["ja"])
+    eu, uk = (conn.execute("SELECT id FROM cases WHERE theme_key=?", (k,)).fetchone()[0] for k in ("eu", "ukraine"))
+    conn.execute("UPDATE case_stories SET state='pending'")
+    conn.commit()
+    n = conn.execute("SELECT COUNT(DISTINCT story_id) FROM case_stories").fetchone()[0]
+    # テーマで絞っても、ほかの候補も出す（絞ったテーマが先頭）
+    for url, order in (("/review", [eu, uk]), ("/review?case=ukraine", [uk, eu])):
+        html = c.get(url).text
+        assert html.count(f'id="r-{sid}"') == 1
+        d = re.search(rf'<section id="d-{sid}".*?</section>', html, re.S).group(0)
+        assert re.findall(r'class="cand" data-cand="(\d+)"', d) == [str(i) for i in order]
+        assert "<mark>ウクライナ</mark>" in d and "<mark>EU</mark>" in d
+    assert f'<span id="total">{n}</span>' in c.get("/review").text
+    assert f'<div class="n">{n}</div>' in c.get("/").text
+
+    both = {"case_id": [eu, uk], "story_id": sid}
+    assert "「EU」「ウクライナ」" in c.post("/decide", data={**both, "accept": 1}, headers=JS).json()["msg"]
+    assert state(conn, eu, sid) == state(conn, uk, sid) == "accepted"
+    assert c.post("/decide/undo", data=both, headers=JS).json()["ok"]
+    assert state(conn, eu, sid) == state(conn, uk, sid) == "pending"
+    # 1つでも見つからなければ、どれも決めない
+    assert c.post("/decide", data={**both, "case_id": [eu, 999], "accept": 1}, headers=JS).status_code == 404
+    assert state(conn, eu, sid) == "pending"
+    # 片方を決めたら、残りの候補だけを出す
+    c.post("/decide", data={"case_id": eu, "story_id": sid, "accept": 1})
+    d = re.search(rf'<section id="d-{sid}".*?</section>', c.get("/review").text, re.S).group(0)
+    assert re.findall(r'class="cand" data-cand="(\d+)"', d) == [str(uk)]

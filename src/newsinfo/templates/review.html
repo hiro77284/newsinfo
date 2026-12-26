@@ -11,7 +11,8 @@ main { max-width:none; }
 .row[aria-current=true] { background:#ddf4ff; border-left-color:var(--accent); }
 .row .t { font-weight:600; overflow-wrap:anywhere; } .row .ja { overflow-wrap:anywhere; }
 .row .foot { display:flex; gap:4px 8px; align-items:center; flex-wrap:wrap; }
-.row [data-tag][hidden] { display:none; }
+.row [data-tag][hidden], .cand .tag[hidden] { display:none; }
+.cand + .cand { margin-top:6px; } .cand label { cursor:pointer; }
 .row[data-done] .t, .row[data-done] .ja { color:var(--muted); font-weight:400; }
 .result, .undo, [data-done] .decide, [data-done] .discard { display:none; }
 [data-done] .result, [data-done] .undo { display:inline-block; } .result { font-weight:700; }
@@ -30,7 +31,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 {% block body %}
 {% set ret = "/review" ~ ("?case=" ~ (cur.theme_key or cur.id) if cur else "") %}
 {% macro marked(segs) %}{% for s, hit in segs %}{% if hit %}<mark>{{ s }}</mark>{% else %}{{ s }}{% endif %}{% endfor %}{% endmacro %}
-{% macro decide(r, accept, label, key="") %}<form method="post" action="/decide" class="inline decide"><input type="hidden" name="case_id" value="{{ r.case_id }}"><input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="{{ accept }}"><button {% if not accept %}class="no"{% endif %}>{{ label }}{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button></form>{% endmacro %}
+{% macro decide(r, accept, label, key="") %}<form method="post" action="/decide" class="inline decide">{% for c in r.detail.cands %}<input type="hidden" name="case_id" value="{{ c.id }}">{% endfor %}<input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="{{ accept }}"><button {% if not accept %}class="no"{% endif %}>{{ label }}{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button></form>{% endmacro %}
 {% macro result(key="") %}<span class="tag result"></span> <button type="button" class="sub undo">確認待ちに戻す{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button>{% endmacro %}
 <h1>確認待ち{% if cur %}: {{ cur.name }}{% endif %} <span class="muted"><span id="total">{{ total }}</span> 件{% if total > rows|length %}（うち {{ rows|length }} 件を表示）{% endif %}</span></h1>
 <div class="filters">
@@ -38,20 +39,22 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（<span data-count="{{ b.id }}">{{ b.n }}</span>）</a>{% endfor %}
 </div>
 {% if rows %}
-<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得　<kbd>G</kbd> 記事群　<kbd>O</kbd> 元記事</p>
+<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>1</kbd>〜<kbd>9</kbd> 対象のテーマを選ぶ（候補が複数のとき）　<kbd>U</kbd> 承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得　<kbd>G</kbd> 記事群　<kbd>O</kbd> 元記事</p>
 <div class="refresh"><a class="btn" href="{{ ret }}">一覧を更新</a> <span class="muted" id="done"></span></div>
 <noscript><p class="msg">キー操作と右側の詳細表示には JavaScript が必要です。承認・却下は一覧のボタンでできます。</p></noscript>
 <div class="split">
 <div class="list">
 {% set ns = namespace(last=None) %}
 {% for r in rows %}
-  {% if r.case_id != ns.last %}<h3 data-head="{{ r.case_id }}">{{ r.cname }}</h3>{% set ns.last = r.case_id %}{% endif %}
-  <div class="row" id="r-{{ r.case_id }}-{{ r.id }}" data-case="{{ r.case_id }}" data-story="{{ r.id }}">
+  {% set cands = r.detail.cands %}
+  {% if r.case_id != ns.last %}<h3>{{ cands[0].name }}</h3>{% set ns.last = r.case_id %}{% endif %}
+  <div class="row" id="r-{{ r.id }}" data-story="{{ r.id }}">
     <div class="t">{{ r.title or "(見出しなし)" }}</div>
     {% if r.title_ja %}<div class="ja">{{ r.title_ja }}</div>{% endif %}
     <div class="foot"><span class="muted">{{ r.first_published_at | dt }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本{% endif %}</span>
       {% for m, label in MARKS.items() %}<span class="tag" data-tag="{{ m }}" {% if m not in r.marks %}hidden{% endif %}>★ {{ label }}</span>{% endfor %}
-      {{ decide(r, 1, "承認") }} {{ decide(r, 0, "却下") }}{{ result() }}</div>
+      {% if cands|length > 1 %}{% for c in cands %}<span class="tag" data-cand="{{ c.id }}">{{ c.name }}<b></b></span>{% endfor %}{% endif %}
+      {{ decide(r, 1, "すべて承認" if cands|length > 1 else "承認") }} {{ decide(r, 0, "すべて却下" if cands|length > 1 else "却下") }}{{ result() }}</div>
   </div>
 {% endfor %}
 </div>
@@ -59,7 +62,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   <div id="status" class="muted" role="status"></div>
   <p id="empty" hidden>表示中の記事はすべて確認しました。<a href="{{ ret }}">{{ "残りを読み込む" if total > rows|length else "一覧を更新する" }}</a></p>
   {% for r in rows %}{% set d = r.detail %}
-  <section id="d-{{ r.case_id }}-{{ r.id }}" data-story="{{ r.id }}" hidden>
+  <section id="d-{{ r.id }}" hidden>
     <div class="muted">{{ r.first_published_at | dt("full") }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}</div>
     <h2>{{ marked(d.title) if d.title else "(見出しなし)" }}</h2>
     {% if r.title_ja %}<div>{{ r.title_ja }}</div>{% endif %}
@@ -69,8 +72,15 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     {% elif d.fetch_id and d.fetch_error %}<p class="muted">前回は本文を取れませんでした: {{ d.fetch_error }}。元記事を Chrome で開いて、拡張から送ると保存できます。</p>{% endif %}
     {% if r.summary_ja %}<h3>要旨（LLM）</h3><div>{{ r.summary_ja }}</div>{% endif %}
     <h3>分類の理由</h3>
-    <div>「{{ r.cname }}」に {{ "%.0f"|format(r.score) }} 点 <span class="muted">（{{ "%.0f"|format(d.auto) }} 点以上なら自動で付く）</span></div>
-    <ul>{% for x in d.reasons %}<li>{{ x.kind }}「{{ x.text }}」{% if x.where %} <span class="muted">{{ x.where }}</span>{% endif %}</li>{% endfor %}</ul>
+    <div class="why">
+    {% if d.cands|length > 1 %}<p class="muted" style="margin:0">{{ d.cands|length }} つのテーマ・事案の候補です。承認・却下は、チェックの付いたものにまとめて効きます（番号のキーでチェックを切り替え）。</p>{% endif %}
+    {% for c in d.cands %}
+    <div class="cand" data-cand="{{ c.id }}" data-name="{{ c.name }}">
+      <label>{% if d.cands|length > 1 %}<input type="checkbox" checked autocomplete="off"> {% if loop.index < 10 %}<kbd>{{ loop.index }}</kbd> {% endif %}{% endif %}「{{ c.name }}」に {{ "%.0f"|format(c.score) }} 点</label> <span class="muted">（{{ "%.0f"|format(c.auto) }} 点以上なら自動で付く）</span> <span class="tag" hidden></span>
+      <ul>{% for x in c.reasons %}<li>{{ x.kind }}「{{ x.text }}」{% if x.where %} <span class="muted">{{ x.where }}</span>{% endif %}</li>{% endfor %}</ul>
+    </div>
+    {% endfor %}
+    </div>
     <h3>{{ "本文" if d.body else "本文の抜粋" if d.body_id else "フィードの説明文（本文は未保存）" }}</h3>
     {% if d.partial %}<p class="muted">冒頭だけ保存しています。全文は、元記事を Chrome で開いて拡張から送ると保存できます。</p>{% endif %}
     {% for e in d.body or d.excerpts %}<p class="ex">{{ marked(e) }}</p>{% else %}<p class="muted">本文も説明文もありません。</p>{% endfor %}
@@ -83,6 +93,11 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 (() => {
   const LABEL = {{ MARKS | tojson }};
   const rows = [...document.querySelectorAll(".row")];
+  // 行ごとの候補（テーマ・事案）。op は最後に決めた操作、なければ未確認。on は承認・却下の対象か
+  for (const row of rows) {
+    row.cands = [...document.querySelectorAll(`#d-${row.dataset.story} .cand`)].map(el =>
+      ({ row, id: el.dataset.cand, name: el.dataset.name, op: null, on: true }));
+  }
   const pane = document.getElementById("pane"), statusBox = document.getElementById("status");
   const KEEP = "review:" + location.pathname + location.search.replace(/([?&])msg=[^&]*/, "");
   const history = [];          // 取り消し用: 承認・却下・破棄の操作（新しいものが後ろ）
@@ -103,37 +118,55 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     try { sessionStorage.setItem(KEEP, row.id); } catch { /* 保存できなくても選択はできる */ }
   }
 
+  const isDone = row => row.cands.every(c => c.op);
   const step = (row, d) => rows[rows.indexOf(row) + d] || row;
   function nextTodo(row) {     // 次の、まだ確認していない行（下になければ上へ）
     const i = rows.indexOf(row);
-    return rows.slice(i + 1).find(r => !r.op) || rows.slice(0, i).reverse().find(r => !r.op);
+    return rows.slice(i + 1).find(r => !isDone(r)) || rows.slice(0, i).reverse().find(r => !isDone(r));
   }
 
-  // 確認した行は消さずに、結果を付けて残す（一覧を更新すると消える）。op は最後の操作、なければ未確認
-  function setOp(row, op) {
-    const change = !op - !row.op;
-    row.op = op;
-    for (const el of [row, detail(row)]) {
-      el.toggleAttribute("data-done", !!op);
-      el.querySelector(".result").textContent = op ? `${op.label}済み` : "";
+  // 確認した行は消さずに、結果を付けて残す（一覧を更新すると消える）
+  const bases = new Map([...document.querySelectorAll("[data-count]")].map(n => [n, Number(n.textContent)]));
+  const total = document.getElementById("total"), totalBase = Number(total.textContent);
+  function draw(row) {
+    const d = detail(row), done = isDone(row), labels = new Set(row.cands.map(c => c.op && c.op.label));
+    for (const el of [row, d]) {
+      el.toggleAttribute("data-done", done);
+      el.querySelector(".result").textContent = !done ? "" : labels.size > 1 ? "確認済み" : `${[...labels][0]}済み`;
     }
-    const add = n => n && (n.textContent = Number(n.textContent) + change);
-    add(document.getElementById("total"));
-    add(document.querySelector(`[data-count="${row.dataset.case}"]`));
-    const done = rows.filter(r => r.op).length;
-    document.getElementById("done").textContent = done ? `確認済みの ${done} 件は、更新すると一覧から消えます` : "";
-    document.getElementById("empty").hidden = done < rows.length;
+    for (const c of row.cands) {
+      const el = d.querySelector(`[data-cand="${c.id}"]`), box = el.querySelector("input");
+      const tag = el.querySelector(".tag"), small = row.querySelector(`[data-cand="${c.id}"] b`);
+      tag.hidden = !c.op;
+      tag.textContent = c.op ? `${c.op.label}済み` : "";
+      if (small) small.textContent = c.op ? `: ${c.op.label}` : "";
+      if (box) { box.checked = c.on && !c.op; box.disabled = !!c.op; }
+    }
+    const n = rows.filter(isDone).length;
+    total.textContent = totalBase - n;
+    for (const [node, base] of bases) {
+      node.textContent = base - rows.reduce((k, r) => k + r.cands.filter(c => c.op && c.id === node.dataset.count).length, 0);
+    }
+    document.getElementById("done").textContent = n ? `確認済みの ${n} 件は、更新すると一覧から消えます` : "";
+    document.getElementById("empty").hidden = n < rows.length;
   }
 
-  // op を取り除き、その前の状態に戻す（承認した記事を、別のテーマの行から破棄していたときは「承認」に戻る）
+  function check(cand, on) {
+    if (cand.op) return say(`「${cand.name}」は${cand.op.label}済みです（U で戻せます）`);
+    cand.on = on;
+    draw(cand.row);
+  }
+
+  // op を取り除き、その前の状態に戻す（一部のテーマを承認してから破棄していたときは「承認」に戻る）
   function revert(op) {
     history.splice(history.indexOf(op), 1);
-    for (const [row, before] of op.before) {
-      if (row.op === op) { setOp(row, before); continue; }
-      let o = row.op;          // 送信に失敗したが、その上に別の操作が重なっているとき
-      while (o && o.before.get(row) !== op) o = o.before.get(row);
-      if (o) o.before.set(row, before);
+    for (const [cand, before] of op.before) {
+      if (cand.op === op) { cand.op = before; cand.on = true; continue; }
+      let o = cand.op;         // 送信に失敗したが、その上に別の操作が重なっているとき
+      while (o && o.before.get(cand) !== op) o = o.before.get(cand);
+      if (o) o.before.set(cand, before);
     }
+    draw(op.row);
   }
 
   function send(story, url, data) {   // 成功なら null、失敗ならエラーの文を返す
@@ -151,91 +184,100 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     return p;
   }
 
-  // targets の行を確認済みにして送る。row は操作した行、undone は取り消すときの送り先と内容
-  async function settle(row, targets, label, url, data, undone) {
-    if (row.op) return say(`${row.op.label}済みです（U で確認待ちに戻せます）: ${heading(row)}`);
-    const op = { row, label, undone, before: new Map(targets.map(r => [r, r.op])) };
-    targets.forEach(r => setOp(r, op));
+  // cands を確認済みにして送る。undone は取り消すときの送り先と内容
+  async function settle(row, cands, label, url, data, undone) {
+    const op = { row, label, undone, before: new Map(cands.map(c => [c, c.op])) };
+    cands.forEach(c => { c.op = op; });
+    row.cands.forEach(c => { c.on = true; });    // 残った候補を、次の操作の対象にする
     history.push(op);
-    if (targets.includes(cur)) select(nextTodo(cur) || cur);
-    say(`${label}: ${heading(row)}（U で取り消し）`);
+    draw(row);
+    const names = row.cands.length > cands.length ? `（${cands.map(c => c.name).join("、")}）` : "";
+    if (row === cur && isDone(row)) select(nextTodo(row) || row);
+    say(`${label}${names}: ${heading(row)}（U で取り消し）`);
     const err = await send(row.dataset.story, url, data);
     if (!err) return;
     say(`${err}: ${heading(row)}`, true);
     if (history.includes(op)) revert(op);   // 含まれなければ、もう取り消してある
   }
 
-  function decide(row, accept) {
-    const { case: case_id, story: story_id } = row.dataset;
-    settle(row, [row], accept ? "承認" : "却下", "/decide", { case_id, story_id, accept },
-           ["/decide/undo", { case_id, story_id }]);
+  const finished = row => isDone(row) &&
+    (say(`${row.querySelector(".result").textContent}です（U で確認待ちに戻せます）: ${heading(row)}`), true);
+
+  function decide(row, accept, all = false) {   // all: チェックに関係なく、残りの候補すべて
+    if (finished(row)) return;
+    const cands = row.cands.filter(c => !c.op && (all || c.on));
+    if (!cands.length) return say("対象のテーマ・事案にチェックを付けてください（番号のキー）");
+    const ids = [["story_id", row.dataset.story], ...cands.map(c => ["case_id", c.id])];
+    settle(row, cands, accept ? "承認" : "却下", "/decide", [...ids, ["accept", accept]], ["/decide/undo", ids]);
   }
 
-  function discard(row) {      // 同じ記事群がほかのテーマでも確認待ちなら、その行も破棄になる
+  function discard(row) {
     const story_id = row.dataset.story;
-    settle(row, rows.filter(r => r.dataset.story === story_id), "破棄", "/discard", { story_id },
-           ["/restore", { story_id }]);
+    if (!finished(row)) settle(row, row.cands, "破棄", "/discard", { story_id }, ["/restore", { story_id }]);
   }
 
-  async function undo() {      // 確認済みの行を選んでいればその行を、そうでなければ直前の操作を取り消す
-    const op = cur.op || history[history.length - 1];
+  async function undo() {      // 選んでいる記事に操作があればその最後のもの、なければ直前の操作を取り消す
+    const op = history.filter(o => o.row === cur).pop() || history[history.length - 1];
     if (!op) return say("取り消せる操作はありません");
-    const row = cur.op ? cur : op.row;
     revert(op);
-    select(row);
-    say(`${row.op ? row.op.label : "確認待ち"}に戻しました: ${heading(row)}`);
+    select(op.row);
+    say(`${op.label}を取り消しました: ${heading(op.row)}`);
     const err = await send(op.row.dataset.story, ...op.undone);
-    if (err) say(`${err}: ${heading(row)}`, true);
+    if (err) say(`${err}: ${heading(op.row)}`, true);
   }
 
-  const gone = row => row.op && row.op.label === "破棄" && (say(`破棄した記事です（U で元に戻せます）: ${heading(row)}`), true);
+  const gone = row => row.cands[0].op && row.cands[0].op.label === "破棄" &&
+    (say(`破棄した記事です（U で元に戻せます）: ${heading(row)}`), true);
 
-  function paint(story, mark, on) {   // 同じ記事群が複数のテーマで確認待ちのときは、すべての行に反映する
-    document.querySelectorAll(`.row[data-story="${story}"] [data-tag="${mark}"]`).forEach(t => { t.hidden = !on; });
-    document.querySelectorAll(`section[data-story="${story}"] [data-mark="${mark}"]`).forEach(b => {
-      b.setAttribute("aria-pressed", on);
-      b.querySelector(".onoff").textContent = on ? "★" : "☆";
-    });
+  function paint(row, mark, on) {
+    row.querySelector(`[data-tag="${mark}"]`).hidden = !on;
+    const b = detail(row).querySelector(`[data-mark="${mark}"]`);
+    b.setAttribute("aria-pressed", on);
+    b.querySelector(".onoff").textContent = on ? "★" : "☆";
   }
 
   async function toggle(row, mark) {
     if (gone(row)) return;
     const story_id = row.dataset.story;
     const on = row.querySelector(`[data-tag="${mark}"]`).hidden;
-    paint(story_id, mark, on);
+    paint(row, mark, on);
     say(`「${LABEL[mark]}」を${on ? "付けました" : "外しました"}: ${heading(row)}`);
     const err = await send(story_id, "/mark", { story_id, mark, on: on ? 1 : 0 });
-    if (err) { paint(story_id, mark, !on); say(`${err}: ${heading(row)}`, true); }
+    if (err) { paint(row, mark, !on); say(`${err}: ${heading(row)}`, true); }
   }
 
-  async function reload(story) {   // 右側の詳細を、保存した本文つきのものに差し替える
+  async function reload(row) {     // 右側の詳細を、保存した本文つきのものに差し替える
+    const story = row.dataset.story;
     await queue.get(story);        // 印の変更などが済んでから読む
     const r = await fetch(`/review?story=${story}`);
     if (!r.ok) throw new Error(r.status);
     const page = new DOMParser().parseFromString(await r.text(), "text/html");
-    pane.querySelectorAll(`section[data-story="${story}"]`).forEach(old => {
-      const fresh = page.getElementById(old.id);
-      if (!fresh) return;
-      fresh.hidden = old.hidden;
-      old.replaceWith(fresh);
-      const row = document.getElementById("r" + old.id.slice(1));
-      setOp(row, row.op);      // 確認済みの表示を付け直す
+    const old = detail(row), fresh = page.getElementById(old.id);
+    if (!fresh) return;
+    // 候補の欄は今の画面のものを使う（読み直したほうには、確認待ちでないテーマも入っている）。理由だけ新しくする
+    old.querySelectorAll(".cand").forEach(c => {
+      const ul = fresh.querySelector(`.cand[data-cand="${c.dataset.cand}"] ul`);
+      if (ul) c.querySelector("ul").replaceWith(ul);
     });
+    fresh.querySelector(".why").replaceWith(old.querySelector(".why"));
+    fresh.hidden = old.hidden;
+    old.replaceWith(fresh);
+    draw(row);
   }
 
   async function fetchBody(row) {
     if (gone(row)) return;
-    const story = row.dataset.story, f = detail(row).querySelector(".fetch");
+    const f = detail(row).querySelector(".fetch");
     const off = detail(row).querySelector(".nofetch");
     if (off) return say(`${off.title}: ${heading(row)}`);
     if (!f) return say(`本文は保存済みか、取りに行けない記事です: ${heading(row)}`);
-    const buttons = [...pane.querySelectorAll(`section[data-story="${story}"] .fetch button`)];
-    if (buttons[0].disabled) return;   // 取得中
-    buttons.forEach(b => { b.disabled = true; });
+    const button = f.querySelector("button");
+    if (button.disabled) return;   // 取得中
+    button.disabled = true;
     say(`本文を取りに行っています: ${heading(row)}`);
     const err = await send("fetch", f.getAttribute("action"), {});   // 続けて押しても1件ずつ取りに行く
-    try { await reload(story); } catch { /* 差し替えられなくても、結果は下で知らせる */ }
-    buttons.forEach(b => { b.disabled = false; });   // 取得中に破棄して差し替わらなかったときのため
+    try { await reload(row); } catch { /* 差し替えられなくても、結果は下で知らせる */ }
+    button.disabled = false;   // 取得中に破棄して差し替わらなかったときのため
     if (err) say(`${err}: ${heading(row)}`, true);
     else say(`本文を保存しました: ${heading(row)}`);
   }
@@ -248,11 +290,12 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 
   document.addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+    if (e.target.closest("input:not([type=checkbox]), textarea, select, [contenteditable]")) return;
     // 日本語入力がオンだと key が Process になるので、キーの位置で判断する
-    const key = e.key === "Process" ? e.code.replace(/^Key/, "").toLowerCase() : e.key.toLowerCase();
+    const key = e.key === "Process" ? e.code.replace(/^(Key|Digit)/, "").toLowerCase() : e.key.toLowerCase();
     const down = () => select(step(cur, 1)), up = () => select(step(cur, -1));
-    const act = {
+    const pick = /^[1-9]$/.test(key) && cur.cands.length > 1 && cur.cands[key - 1];
+    const act = pick ? () => check(pick, !pick.on) : {
       arrowdown: down, n: down, arrowup: up, p: up,
       a: () => decide(cur, 1), r: () => decide(cur, 0), u: undo, x: () => discard(cur),
       s: () => toggle(cur, "star"), d: () => toggle(cur, "later"),
@@ -273,7 +316,12 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     if (f.matches(".fetch")) fetchBody(row);
     else if (f.matches(".mark")) toggle(row, f.elements.mark.value);
     else if (f.matches(".discard")) discard(row);
-    else decide(row, Number(f.elements.accept.value));
+    else decide(row, Number(f.elements.accept.value), !!f.closest(".row"));
+  });
+
+  pane.addEventListener("change", e => {
+    const el = e.target.closest(".cand");
+    if (el) check(cur.cands.find(c => c.id === el.dataset.cand), e.target.checked);
   });
 
   document.querySelector(".split").addEventListener("click", e => {

@@ -54,7 +54,7 @@ def build_digest(conn, tzname: str = "Asia/Tokyo", hours: int = 24, failure_afte
             sec.append(f"  …ほか {len(rows) - top}件（newsinfo view {key} --days 1）")
         sections.append("\n".join(sec))
 
-    pend = conn.execute("SELECT COUNT(*) FROM case_stories WHERE state='pending'").fetchone()[0]
+    pend = conn.execute("SELECT COUNT(DISTINCT story_id) FROM case_stories WHERE state='pending'").fetchone()[0]
     failing = conn.execute("""SELECT f.source_id, f.label, f.fail_count, f.last_error FROM feeds f
                               WHERE f.enabled=1 AND f.fail_count >= ?""", (failure_after,)).fetchall()
     new_articles = conn.execute("SELECT COUNT(*) FROM articles WHERE first_seen_at >= ?", (since,)).fetchone()[0]
