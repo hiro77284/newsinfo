@@ -256,3 +256,30 @@ def test_story_with_two_candidates_is_one_row(web, conn):  # noqa: F811
     c.post("/decide", data={"case_id": eu, "story_id": sid, "accept": 1})
     d = re.search(rf'<section id="d-{sid}".*?</section>', c.get("/review").text, re.S).group(0)
     assert re.findall(r'class="cand" data-cand="(\d+)"', d) == [str(uk)]
+
+
+def test_attached_cases_are_shown_but_not_candidates(web, conn):  # noqa: F811
+    """自動で付いた・承認したテーマ・事案は、候補とは別に出す。却下したものは出さない."""
+    c, ids = web
+    sid = story_of(conn, ids["ja"])
+    eu, uk = (conn.execute("SELECT id FROM cases WHERE theme_key=?", (k,)).fetchone()[0] for k in ("eu", "ukraine"))
+
+    def show(eu_state):
+        conn.execute("UPDATE case_stories SET state='pending' WHERE case_id=?", (uk,))
+        conn.execute("UPDATE case_stories SET state=? WHERE case_id=? AND story_id=?", (eu_state, eu, sid))
+        conn.commit()
+        d = re.search(rf'<section id="d-{sid}".*?</section>', c.get("/review").text, re.S).group(0)
+        assert re.findall(r'class="cand" data-cand="(\d+)"', d) == [str(uk)]
+        assert set(re.findall(r'name="case_id" value="(\d+)"', d)) == {str(uk)}      # 承認・却下の対象は候補だけ
+        return d
+
+    d = show("auto")
+    has = d[d.index("すでに付いている"):]
+    assert f'class="has" data-cand="{eu}"' in has and "自動" in has and "キーワード「EU」" in has
+    assert "<mark>EU</mark>" not in d                            # 目立たせるのは、判断する候補の語だけ
+    assert "承認" in show("accepted").split("すでに付いている")[1]
+    assert "すでに付いている" not in show("rejected")
+    # 手で付けたものは点数の代わりにそう書く
+    conn.execute("UPDATE case_stories SET score=0, reason='手動' WHERE case_id=? AND story_id=?", (eu, sid))
+    d = show("accepted")
+    assert "手で付けた" in d and "キーワード「手動」" not in d

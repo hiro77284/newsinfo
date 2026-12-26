@@ -129,13 +129,19 @@ class Describer:
                 words.append(hit)
         return out
 
-    def __call__(self, r: dict, links: list) -> dict:
+    def _link(self, c: sqlite3.Row, t: str, b: str, words: list[str]) -> dict:
+        manual = c["reason"] == "手動" and not c["score"]     # 記事群のページで手で付けたもの（themes.decide）
+        return {"id": c["case_id"], "name": c["cname"], "score": c["score"], "state": c["state"], "manual": manual,
+                "auto": float(json.loads(c["definition"]).get("auto", DEFAULT_AUTO)),
+                "reasons": [] if manual else self._reasons(c["reason"], t, b, words)}
+
+    def __call__(self, r: dict, links: list, attached: list = ()) -> dict:
+        """links は承認・却下の候補、attached はすでに付いているテーマ・事案（表示だけ。抜粋で目立たせるのは候補の語だけ）."""
         title, body = story_text(self.conn, r["id"])
         t, b = _nfkc(title), _nfkc(body)
         words: list[str] = []
-        cands = [{"id": c["case_id"], "name": c["cname"], "score": c["score"],
-                  "auto": float(json.loads(c["definition"]).get("auto", DEFAULT_AUTO)),
-                  "reasons": self._reasons(c["reason"], t, b, words)} for c in links]
+        cands = [self._link(c, t, b, words) for c in links]
+        has = [self._link(c, t, b, []) for c in attached]
         words = list(dict.fromkeys(words))
         # 本文のある記事のうち、story_text が使うもの（代表記事を優先）
         src = self.conn.execute("""SELECT a.id, a.status FROM articles a WHERE a.story_id=?
@@ -146,7 +152,7 @@ class Describer:
                                  (r["lead_article_id"],)).fetchone()
         text = latest_version(self.conn, src["id"])["body"] if src and self.full else ""
         head = r["title"] or ""
-        return {"cands": cands, "title": highlight(head, find_spans(head, words)), "excerpts": excerpts(body, words),
+        return {"cands": cands, "attached": has, "title": highlight(head, find_spans(head, words)), "excerpts": excerpts(body, words),
                 "body_id": src["id"] if src else None, "partial": bool(src) and src["status"] == "partial",
                 "body": [highlight(p, find_spans(p, words)) for p in text.splitlines() if p.strip()],
                 # 本文がどの記事にもなければ、代表記事の本文を取りに行ける
