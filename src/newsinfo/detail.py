@@ -99,7 +99,7 @@ def fetch_error_ja(err: str) -> str:
 
 
 class Describer:
-    """確認待ちの1行（case_stories と cases.definition を含む）から、右側に出す内容を作る.
+    """確認待ちの記事群と、その候補のテーマ・事案（case_stories と cases.definition）から、右側に出す内容を作る.
 
     full=True なら、保存した本文の全文も付ける。
     """
@@ -110,24 +110,33 @@ class Describer:
         self.entities = {r["id"]: (r["name"], json.loads(r["names"]))
                          for r in conn.execute("SELECT id, name, names FROM watch_entities")}
 
-    def __call__(self, r: dict) -> dict:
-        title, body = story_text(self.conn, r["id"])
-        t, b = _nfkc(title), _nfkc(body)
-        reasons, words = [], []
-        for hit in [h for h in (r["reason"] or "").split(", ") if h]:
+    def _reasons(self, reason: str | None, t: str, b: str, words: list[str]) -> list[dict]:
+        """当たったもの（case_stories.reason）を種類ごとに読み解く。本文で目立たせる語は words に足す."""
+        out = []
+        for hit in [h for h in (reason or "").split(", ") if h]:
             kind, _, value = hit.partition(":")
             if kind in ("フィード", "分野") and value:
-                reasons.append({"kind": kind, "text": value, "where": ""})
+                out.append({"kind": kind, "text": value, "where": ""})
             elif hit in self.entities:
                 name, names = self.entities[hit]
-                reasons.append({"kind": "注目対象", "text": name, "where": ""})
+                out.append({"kind": "注目対象", "text": name, "where": ""})
                 words += names
             else:
                 p = _pattern(hit)
                 n = len(p.findall(b))
                 where = ["見出し"] * bool(p.search(t)) + [f"本文 {n} 回"] * bool(n)
-                reasons.append({"kind": "キーワード", "text": hit, "where": "・".join(where)})
+                out.append({"kind": "キーワード", "text": hit, "where": "・".join(where)})
                 words.append(hit)
+        return out
+
+    def __call__(self, r: dict, links: list) -> dict:
+        title, body = story_text(self.conn, r["id"])
+        t, b = _nfkc(title), _nfkc(body)
+        words: list[str] = []
+        cands = [{"id": c["case_id"], "name": c["cname"], "score": c["score"],
+                  "auto": float(json.loads(c["definition"]).get("auto", DEFAULT_AUTO)),
+                  "reasons": self._reasons(c["reason"], t, b, words)} for c in links]
+        words = list(dict.fromkeys(words))
         # 本文のある記事のうち、story_text が使うもの（代表記事を優先）
         src = self.conn.execute("""SELECT a.id, a.status FROM articles a WHERE a.story_id=?
                                      AND EXISTS (SELECT 1 FROM article_versions v WHERE v.article_id=a.id)
@@ -137,8 +146,7 @@ class Describer:
                                  (r["lead_article_id"],)).fetchone()
         text = latest_version(self.conn, src["id"])["body"] if src and self.full else ""
         head = r["title"] or ""
-        return {"reasons": reasons, "auto": float(json.loads(r["definition"]).get("auto", DEFAULT_AUTO)),
-                "title": highlight(head, find_spans(head, words)), "excerpts": excerpts(body, words),
+        return {"cands": cands, "title": highlight(head, find_spans(head, words)), "excerpts": excerpts(body, words),
                 "body_id": src["id"] if src else None, "partial": bool(src) and src["status"] == "partial",
                 "body": [highlight(p, find_spans(p, words)) for p in text.splitlines() if p.strip()],
                 # 本文がどの記事にもなければ、代表記事の本文を取りに行ける
