@@ -38,7 +38,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   {% for b in by_case %}<a href="/review?case={{ b.theme_key or b.id }}" {% if cur and cur.id == b.id %}class="cur"{% endif %}>{{ b.name }}（<span data-count="{{ b.id }}">{{ b.n }}</span>）</a>{% endfor %}
 </div>
 {% if rows %}
-<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得</p>
+<p class="muted"><kbd>↑</kbd> <kbd>P</kbd> 上へ　<kbd>↓</kbd> <kbd>N</kbd> 下へ　<kbd>A</kbd> 承認　<kbd>R</kbd> 却下　<kbd>X</kbd> 破棄　<kbd>U</kbd> 承認・却下・破棄を取り消す　<kbd>S</kbd> 注目　<kbd>D</kbd> 後で読む　<kbd>F</kbd> 本文を取得　<kbd>G</kbd> 記事群　<kbd>O</kbd> 元記事</p>
 <div class="refresh"><a class="btn" href="{{ ret }}">一覧を更新</a> <span class="muted" id="done"></span></div>
 <noscript><p class="msg">キー操作と右側の詳細表示には JavaScript が必要です。承認・却下は一覧のボタンでできます。</p></noscript>
 <div class="split">
@@ -74,7 +74,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     <h3>{{ "本文" if d.body else "本文の抜粋" if d.body_id else "フィードの説明文（本文は未保存）" }}</h3>
     {% if d.partial %}<p class="muted">冒頭だけ保存しています。全文は、元記事を Chrome で開いて拡張から送ると保存できます。</p>{% endif %}
     {% for e in d.body or d.excerpts %}<p class="ex">{{ marked(e) }}</p>{% else %}<p class="muted">本文も説明文もありません。</p>{% endfor %}
-    <p>{% if d.body_id %}<a href="/a/{{ d.body_id }}">本文を読む</a>　{% endif %}<a href="/g/{{ r.id }}">記事群</a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事</a>{% endif %}</p>
+    <p>{% if d.body_id %}<a href="/a/{{ d.body_id }}">本文を読む</a>　{% endif %}<a class="group" href="/g/{{ r.id }}" target="_blank">記事群 <kbd>G</kbd></a>{% if r.url and r.url.startswith(("http://", "https://")) %}　<a class="origin" href="{{ r.url }}" target="_blank" rel="noopener noreferrer">元記事 <kbd>O</kbd></a>{% endif %}</p>
   </section>
   {% endfor %}
 </div>
@@ -239,6 +239,12 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     else say(`本文を保存しました: ${heading(row)}`);
   }
 
+  function open(row, link) {   // 別のタブで開く（一覧の選択と確認済みの表示を残すため）
+    const a = detail(row).querySelector(link);
+    if (a) a.click();
+    else say(`元記事の URL がありません: ${heading(row)}`);
+  }
+
   document.addEventListener("keydown", e => {
     if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
     if (e.target.closest("input, textarea, select, [contenteditable]")) return;
@@ -250,6 +256,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
       a: () => decide(cur, 1), r: () => decide(cur, 0), u: undo, x: () => discard(cur),
       s: () => toggle(cur, "star"), d: () => toggle(cur, "later"),
       f: () => fetchBody(cur),
+      g: () => gone(cur) || open(cur, ".group"), o: () => open(cur, ".origin"),
     }[key];
     if (!act) return;
     e.preventDefault();
