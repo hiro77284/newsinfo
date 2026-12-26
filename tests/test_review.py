@@ -209,3 +209,18 @@ def test_fetch_disabled_by_source(web, conn, cfg):  # noqa: F811
     cfg.sources_file.write_text(text, encoding="utf-8")      # 設定を消せば、また取りに行ける
     sync_sources(conn, load_sources(cfg.sources_file))
     assert f"/a/{aid}/fetch" in c.get(url).text
+
+
+def test_fetch_disabled_for_excluded_url(web, conn, cfg):  # noqa: F811
+    """exclude_urls に当たるページ（動画など）だけボタンを無効にする。同じ情報源のほかの記事は取りに行ける."""
+    calls = []
+    c = TestClient(create_app(cfg, fetch_transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(403))))
+    video = art(conn, "https://bbc.com/news/videos/v1", "ウクライナ v の映像")
+    page = art(conn, "https://bbc.com/news/p1", "ウクライナ p の見通し")
+    assign_stories(conn)
+    assign_cases(conn)
+    html = c.get(f"/review?story={story_of(conn, video)}").text
+    assert f"/a/{video}/fetch" not in html and "本文のないページ" in html and "断るサイト" not in html
+    r = c.post(f"/a/{video}/fetch", headers=JS)
+    assert r.status_code == 400 and "本文のないページ" in r.json()["msg"] and not calls
+    assert f"/a/{page}/fetch" in c.get(f"/review?story={story_of(conn, page)}").text

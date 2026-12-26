@@ -70,6 +70,16 @@ def exclude_patterns(conn: sqlite3.Connection, source_id: str) -> list[re.Patter
     return [re.compile(p) for p in json.loads(r["exclude_urls"])]
 
 
+def fetch_block(conn: sqlite3.Connection, source_id: str | None, url: str) -> tuple[str, str] | None:
+    """人の操作でも本文を取りに行かない記事なら、(種類, 画面に出す理由) を返す。種類は site（サイト全体）か page."""
+    r = conn.execute("SELECT fetch_manual FROM sources WHERE id=?", (source_id,)).fetchone()
+    if r and not r["fetch_manual"]:      # 台帳で fetch.manual: false
+        return "site", "サーバからの取得を断るサイトなので、本文を取りに行けません"
+    if any(p.search(url) for p in exclude_patterns(conn, source_id or "")):     # 台帳の exclude_urls
+        return "page", "動画・ライブ更新など、本文のないページなので取りに行きません"
+    return None
+
+
 def _due(last_attempt: str | None, interval_min: int, now: datetime) -> bool:
     if not last_attempt:
         return True
