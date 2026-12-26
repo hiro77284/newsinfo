@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS sources (
   reliability TEXT,                      -- high / medium / low
   paywall TEXT NOT NULL DEFAULT 'none',  -- none / partial / full
   fetch_body INTEGER NOT NULL DEFAULT 1, -- 自動で本文を取りに行くか
+  fetch_manual INTEGER NOT NULL DEFAULT 1, -- 画面の「本文を取得」で取りに行けるか
   interval_min INTEGER NOT NULL DEFAULT 60,
   notes TEXT,
   exclude_urls TEXT,                     -- JSON: 本文を取りに行かない URL の正規表現（動画ページなど）
@@ -207,6 +208,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}
     if "exclude_urls" not in cols:
         conn.execute("ALTER TABLE sources ADD COLUMN exclude_urls TEXT")
+    if "fetch_manual" not in cols:
+        conn.execute("ALTER TABLE sources ADD COLUMN fetch_manual INTEGER NOT NULL DEFAULT 1")
     if "options" not in {r["name"] for r in conn.execute("PRAGMA table_info(feeds)")}:
         conn.execute("ALTER TABLE feeds ADD COLUMN options TEXT")
     if "story_match" not in {r["name"] for r in conn.execute("PRAGMA table_info(articles)")}:

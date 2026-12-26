@@ -11,6 +11,7 @@
 #   url_prefixes ドメインを共有する場合にパスで区別する（note の著者など）
 #   fetch.interval  フィードの取得間隔（30m / 1h / 1d）
 #   fetch.body      自動で本文を取りに行くか（false なら見出し・URL・冒頭のみ）
+#   fetch.manual    false なら、確認待ちの画面の「本文を取得」を無効にする（サーバからの取得を断るサイト用。省略時は true）
 #   feeds        type: rss（RSS/Atom/RDF を自動判別）/ sitemap（ニュースサイトマップ）/ links（一覧ページ）
 #                links は RSS がないサイト用。一覧ページの HTML から link_pattern（正規表現）に合うリンクを記事とみなす。
 #                date_pattern に名前付きグループ (?P<date>YYYYMMDD) を書くと、URL から公開日を取る
@@ -44,7 +45,7 @@ sources:
     primary: true
     reliability: high
     domains: [bbc.co.uk, bbc.com]
-    fetch: {interval: 1h, body: true}
+    fetch: {interval: 1h, body: true, manual: false}   # ボタンでの取得は断られる（2026-12-26 利用者が確認）
     exclude_urls: ["/news/videos/", "/sounds/", "/iplayer/", "/news/live/"]   # 動画・音声・ライブ更新のページ
     feeds:
       - {url: "https://feeds.bbci.co.uk/news/world/rss.xml", label: World}
@@ -62,7 +63,7 @@ sources:
     reliability: high
     paywall: full          # 購読記事。本文はブラウザから送る（構想書 4.5）
     domains: [reuters.com, jp.reuters.com]
-    fetch: {interval: 1h, body: false}
+    fetch: {interval: 1h, body: false, manual: false}   # サイトマップが 401 なので、記事も断られる見込み
     notes: 公式 RSS は 2020 年に廃止。サイトマップも自動取得は 401 で拒否される（2026-12-21 確認）。当面は購読者としてブラウザから送る記事だけを扱い、見出しは Step 4 の検索フィードで拾う
     feeds:
       # 2026-12-21: 401 で拒否されたため無効（ボット対策）。将来使えるようになったら enabled を外す
@@ -117,7 +118,7 @@ sources:
     reliability: high
     paywall: full          # 有料記事。全文はブラウザから送る（構想書 4.5）
     domains: [nytimes.com]
-    fetch: {interval: 1h, body: false}
+    fetch: {interval: 1h, body: false, manual: false}   # ボタンでの取得は断られる（2026-12-26 利用者が確認）
     notes: RSS の見出しと概要だけを使う（2026-12-25 取得確認）。同じ記事が複数のフィードに出るが、URL で1件にまとまる
     feeds:
       - {url: "https://rss.nytimes.com/services/xml/rss/nyt/World.xml", label: World}

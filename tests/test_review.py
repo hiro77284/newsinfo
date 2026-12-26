@@ -14,6 +14,7 @@ from newsinfo.discard import discard_article  # noqa: E402
 from newsinfo.llm import LlmConfig, LlmStats, OllamaClient, is_foreign_title, run_titles, title_ja  # noqa: E402
 from newsinfo.rawstore import RawStore  # noqa: E402
 from newsinfo.runner import CollectStats, DomainThrottle, fetch_bodies, make_client  # noqa: E402
+from newsinfo.sources import load_sources, sync_sources  # noqa: E402
 from newsinfo.stories import _merge, assign_stories, marks_of, set_mark, set_title  # noqa: E402
 from newsinfo.themes import assign_cases  # noqa: E402
 from newsinfo.web import create_app  # noqa: E402
@@ -186,3 +187,25 @@ def test_fetch_body(web, conn, cfg):  # noqa: F811
     r = c.post(f"/a/{ids['ng']}/fetch", headers=JS)
     assert r.status_code == 400 and "破棄" in r.json()["msg"] and len(calls) == n
     assert c.post("/a/99999/fetch", headers=JS).status_code == 400
+
+
+def test_fetch_disabled_by_source(web, conn, cfg):  # noqa: F811
+    """台帳で fetch.manual: false の情報源は、ボタンを無効にし、直接呼ばれても取りに行かない."""
+    calls = []
+    c = TestClient(create_app(cfg, fetch_transport=httpx.MockTransport(lambda r: calls.append(r) or httpx.Response(403))))
+    aid = art(conn, "https://example-wire.com/z", "ウクライナ z の見通し", source="wire")
+    assign_stories(conn)
+    assign_cases(conn)
+    url = f"/review?story={story_of(conn, aid)}"
+    assert f"/a/{aid}/fetch" in c.get(url).text
+    text = cfg.sources_file.read_text(encoding="utf-8")
+    cfg.sources_file.write_text(text.replace("{interval: 1h, body: false}", "{interval: 1h, body: false, manual: false}"),
+                                encoding="utf-8")
+    sync_sources(conn, load_sources(cfg.sources_file))
+    html = c.get(url).text
+    assert f"/a/{aid}/fetch" not in html and re.search(r'<button[^>]*nofetch"[^>]* disabled', html) and "拡張から送る" in html
+    r = c.post(f"/a/{aid}/fetch", headers=JS)
+    assert r.status_code == 400 and "断るサイト" in r.json()["msg"] and not calls
+    cfg.sources_file.write_text(text, encoding="utf-8")      # 設定を消せば、また取りに行ける
+    sync_sources(conn, load_sources(cfg.sources_file))
+    assert f"/a/{aid}/fetch" in c.get(url).text
