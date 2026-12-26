@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from .config import Config
 from .db import connect, open_db
 from .detail import Describer
+from .discard import discard_article, discard_story, list_discarded, restore_articles, restore_story
 from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords, title_ja
 from .manual import PLATFORMS, add_sns_post, add_url, capture
 from .pipeline import tag_new_stories
@@ -413,7 +414,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                 return done(request, "/", "エラー: テーマ・事案が見つかりません", 404)
             if not conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone():
                 return done(request, _safe_ret(ret, "/"), f"エラー: 記事群 {story_id} が見つかりません"
-                            "（ほかの記事群にまとめられた可能性があります。画面を読み込み直してください）", 404)
+                            "（破棄したか、ほかの記事群にまとめられた可能性があります。画面を読み込み直してください）", 404)
             decide(conn, case_id, story_id, accept=bool(accept))
         word = "付けました" if accept else "外しました"
         return done(request, _safe_ret(ret, f"/g/{story_id}"), f"記事群 {story_id} を「{c['name']}」に{word}")
@@ -482,7 +483,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
         with db() as conn:
             s = conn.execute("SELECT * FROM stories WHERE id=?", (sid,)).fetchone()
             if not s:
-                return PlainTextResponse("記事群が見つかりません（ほかの記事群にまとめられた可能性があります）",
+                return PlainTextResponse("記事群が見つかりません（破棄したか、ほかの記事群にまとめられた可能性があります）",
                                          status_code=404)
             links = conn.execute("""SELECT c.*, cs.state AS link_state, cs.score, cs.reason FROM case_stories cs
                                     JOIN cases c ON c.id=cs.case_id WHERE cs.story_id=? ORDER BY c.id""",
@@ -545,6 +546,57 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             except ValueError as e:
                 return back(dest, f"エラー: {e}")
         return back(dest, "見出しを変えました" if new else "元の見出しにしました")
+
+    # ---------- 破棄 ----------
+    @app.get("/discarded", response_class=HTMLResponse)
+    def discarded_page(request: Request):
+        with db() as conn:
+            total = conn.execute("SELECT COUNT(*) FROM articles WHERE discarded_at IS NOT NULL").fetchone()[0]
+            return render(request, "discarded.html", rows=list_discarded(conn), total=total)
+
+    @app.post("/discard")
+    def discard_post(request: Request, story_id: int = Form(...), ret: str = Form("")):
+        """記事群の記事をすべて破棄する."""
+        dest = _safe_ret(ret, "/discarded")
+        with db() as conn:
+            try:
+                n = discard_story(conn, story_id)
+            except ValueError as e:
+                return done(request, dest, f"エラー: {e}", 404)
+        return done(request, dest, f"記事 {n} 本を破棄しました（記事群 {story_id}）。「破棄した記事」から元に戻せます")
+
+    @app.post("/restore")
+    def restore_post(request: Request, story_id: int = Form(...)):
+        """記事群から最後に破棄した記事を、すべて元に戻す."""
+        with db() as conn:
+            n = restore_story(conn, story_id)
+            if not n:
+                return done(request, "/discarded", f"エラー: 記事群 {story_id} から破棄した記事はありません", 404)
+            reassign(conn)
+        return done(request, f"/g/{story_id}", f"記事 {n} 本を元に戻しました")
+
+    @app.post("/a/{aid}/discard")
+    def article_discard(request: Request, aid: int):
+        """記事群のうち、この記事だけを破棄する."""
+        with db() as conn:
+            a = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()
+            try:
+                discard_article(conn, aid)
+            except ValueError as e:
+                return done(request, "/discarded", f"エラー: {e}", 404)
+            reassign(conn)
+            left = conn.execute("SELECT 1 FROM stories WHERE id=?", (a["story_id"],)).fetchone()
+        return done(request, f"/g/{a['story_id']}" if left else "/discarded",
+                    f"記事 {aid} を破棄しました。「破棄した記事」から元に戻せます")
+
+    @app.post("/a/{aid}/restore")
+    def article_restore(request: Request, aid: int):
+        with db() as conn:
+            if not restore_articles(conn, [aid]):
+                return done(request, "/discarded", f"エラー: 記事 {aid} は破棄されていません", 409)
+            reassign(conn)
+            sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
+        return done(request, f"/g/{sid}" if sid else f"/a/{aid}", f"記事 {aid} を元に戻しました")
 
     # ---------- 検索 ----------
     @app.get("/search", response_class=HTMLResponse)

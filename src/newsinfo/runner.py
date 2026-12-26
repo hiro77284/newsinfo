@@ -177,7 +177,7 @@ def fetch_bodies(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thro
     else:
         rows = conn.execute(
             """SELECT a.*, s.paywall FROM articles a LEFT JOIN sources s ON s.id=a.source_id
-               WHERE a.status='pending' OR (a.status='failed' AND a.fetch_attempts < ?)
+               WHERE a.discarded_at IS NULL AND (a.status='pending' OR (a.status='failed' AND a.fetch_attempts < ?))
                ORDER BY COALESCE(a.published_at, a.first_seen_at) DESC LIMIT ?""",
             (cfg.max_body_attempts, limit or cfg.max_bodies)).fetchall()
     excludes: dict[str, list[re.Pattern]] = {}

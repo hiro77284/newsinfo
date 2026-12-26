@@ -86,12 +86,15 @@ def assign_stories(conn: sqlite3.Connection, limit: int | None = None) -> StoryS
     """まだ記事群に属していない記事を、既存の記事群に加えるか新しい記事群にする.
 
     本文待ちの記事は本文が取れるまで待つ（見出しのみ・削除済み・取得失敗は見出しで判定する）。
+    破棄した記事は対象にしない。破棄した記事が別の URL でフィードに出てきたら、それも破棄する。
     """
     st = StoryStats()
     rows = conn.execute(
-        """SELECT * FROM articles WHERE story_id IS NULL AND status != 'pending'
+        """SELECT * FROM articles WHERE story_id IS NULL AND status != 'pending' AND discarded_at IS NULL
            ORDER BY COALESCE(published_at, first_seen_at) LIMIT ?""", (limit or -1,)).fetchall()
     for a in rows:
+        if a["origin"] in ("feed", "sitemap") and _discard_same_url(conn, a):
+            continue
         sid, how = _find_story(conn, a)
         if sid is None:
             sid, how = _new_story(conn, a), "new"
@@ -99,9 +102,20 @@ def assign_stories(conn: sqlite3.Connection, limit: int | None = None) -> StoryS
         else:
             st.joined += 1
         conn.execute("UPDATE articles SET story_id=?, story_match=? WHERE id=?", (sid, how, a["id"]))
-        _refresh_story(conn, sid)
+        refresh_story(conn, sid)
     conn.commit()
     return st
+
+
+def _discard_same_url(conn: sqlite3.Connection, a: sqlite3.Row) -> bool:
+    for u in (a["url"], a["canonical_url"]):
+        r = conn.execute("""SELECT discarded_story_id FROM articles WHERE discarded_at IS NOT NULL AND id != ?
+                            AND (url=? OR canonical_url=?) LIMIT 1""", (a["id"], u, u)).fetchone() if u else None
+        if r:
+            conn.execute("UPDATE articles SET discarded_at=?, discarded_story_id=? WHERE id=?",
+                         (now_iso(), r["discarded_story_id"], a["id"]))
+            return True
+    return False
 
 
 def _when(a: sqlite3.Row) -> str:
@@ -143,14 +157,16 @@ def _find_story(conn: sqlite3.Connection, a: sqlite3.Row) -> tuple[int | None, s
 def _new_story(conn: sqlite3.Connection, a: sqlite3.Row) -> int:
     now = now_iso()
     w = _when(a)
+    # 破棄して消した記事群の番号は使い回さない（元に戻すとき同じ番号で作り直すため）
     cur = conn.execute(
-        """INSERT INTO stories (lead_article_id, title, first_published_at, last_published_at, simhash, title_key,
-             created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)""",
+        """INSERT INTO stories (id, lead_article_id, title, first_published_at, last_published_at, simhash, title_key,
+             created_at, updated_at) VALUES (1 + MAX(COALESCE((SELECT MAX(id) FROM stories), 0),
+             COALESCE((SELECT MAX(discarded_story_id) FROM articles), 0)),?,?,?,?,?,?,?,?)""",
         (a["id"], a["title"], w, w, simhash(_article_text(conn, a)), title_key(a["title"]), now, now))
     return cur.lastrowid
 
 
-def _refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
+def refresh_story(conn: sqlite3.Connection, story_id: int) -> None:
     """代表記事・期間・件数を付け直す。代表記事は「一次情報源 → 本文あり → 早い順」で選ぶ."""
     rows = conn.execute(
         """SELECT a.*, COALESCE(s.primary_src, 0) AS prim FROM articles a LEFT JOIN sources s ON s.id=a.source_id
@@ -236,7 +252,7 @@ def marks_of(conn: sqlite3.Connection, story_id: int) -> list[str]:
 
 def refresh_after_body(conn: sqlite3.Connection, story_id: int, article_id: int) -> None:
     """記事群に入ったあとで本文が届いた（見出しだけの購読記事の全文など）ときに、振り分けと LLM の抽出をやり直させる."""
-    _refresh_story(conn, story_id)
+    refresh_story(conn, story_id)
     conn.execute("UPDATE stories SET matched_at=NULL WHERE id=?", (story_id,))
     lead = conn.execute("SELECT lead_article_id FROM stories WHERE id=?", (story_id,)).fetchone()
     if lead and lead["lead_article_id"] == article_id:   # 要旨は代表記事から作るので、次の newsinfo llm で作り直す
@@ -361,7 +377,7 @@ def _merge(conn: sqlite3.Connection, keep: int, drop: int) -> None:
     conn.execute("""UPDATE stories SET title_article_id=COALESCE(title_article_id,
                       (SELECT title_article_id FROM stories WHERE id=?)) WHERE id=?""", (drop, keep))
     conn.execute("DELETE FROM stories WHERE id=?", (drop,))
-    _refresh_story(conn, keep)
+    refresh_story(conn, keep)
     conn.execute("UPDATE stories SET matched_at=NULL WHERE id=?", (keep,))   # 振り分けをやり直す
 
 
@@ -377,7 +393,7 @@ def split_article(conn: sqlite3.Connection, article_id: int) -> int:
     new = _new_story(conn, a)
     conn.execute("UPDATE articles SET story_id=?, story_match='split' WHERE id=?", (new, article_id))
     if old:
-        _refresh_story(conn, old)
-    _refresh_story(conn, new)
+        refresh_story(conn, old)
+    refresh_story(conn, new)
     conn.commit()
     return new

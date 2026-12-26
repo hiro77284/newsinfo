@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import Config
+from .discard import restore_if_discarded
 from .rawstore import RawStore
 from .runner import CollectStats, DomainThrottle, exclude_patterns, fetch_one_body, save_page
 from .sources import ensure_sns_source, resolve_source
@@ -26,6 +27,7 @@ def add_url(conn: sqlite3.Connection, cfg: Config, url: str, *, html: bytes | No
     url = canon_url(url)
     sid = resolve_source(conn, url)
     aid, _ = insert_article(conn, url=url, source_id=sid, origin="browser" if html else "manual")
+    restore_if_discarded(conn, aid)
     a = conn.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
     raw = RawStore(cfg.raw_dir)
     if html is not None:
@@ -65,6 +67,7 @@ def capture(conn: sqlite3.Connection, cfg: Config, url: str, *, title: str | Non
     auto_body = bool(fetch_body) and not any(p.search(url) for p in exclude_patterns(conn, sid))
     aid, new = insert_article(conn, url=url, source_id=sid, origin="browser" if html else "manual",
                               status="pending" if auto_body else "headline")
+    restore_if_discarded(conn, aid)
     a = conn.execute("SELECT * FROM articles WHERE id=?", (aid,)).fetchone()
     before = latest_version(conn, aid)
     raw = RawStore(cfg.raw_dir)
@@ -105,6 +108,7 @@ def add_sns_post(conn: sqlite3.Connection, cfg: Config, *, platform: str, author
     title = body.splitlines()[0][:80]
     aid, _ = insert_article(conn, url=key, source_id=sid, origin="manual", kind="sns_post", title=title,
                             published_at=posted or now_iso(), author=author_name, status="ok")
+    restore_if_discarded(conn, aid)
     a = conn.execute("SELECT kind, story_id FROM articles WHERE id=?", (aid,)).fetchone()
     if a["kind"] != "sns_post":     # 同じ URL をふつうのページとして登録済みだった: 投稿の内容に置き換える
         conn.execute("""UPDATE articles SET kind='sns_post', source_id=?, title=?, author=?, status='ok',

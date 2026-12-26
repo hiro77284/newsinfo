@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% from "_macros.html" import mark_buttons, title_form %}
+{% from "_macros.html" import discard_button, mark_buttons, title_form %}
 {% block title %}記事群 {{ s.id }}{% endblock %}
 {% block body %}
 <h1>{{ s.title or "(見出しなし)" }} <span class="muted">記事群 {{ s.id }}</span></h1>
 <p class="muted">{{ s.first_published_at | dt("full") }} 〜 {{ s.last_published_at | dt("full") }}　記事 {{ s.n_articles }} 本 / 情報源 {{ s.n_sources }}</p>
-<p>{{ mark_buttons(s.id, marks, "/g/%d"|format(s.id)) }}</p>
+<p>{{ mark_buttons(s.id, marks, "/g/%d"|format(s.id)) }} {{ discard_button(s.id, s.n_articles) }}</p>
 {% if head %}{{ title_form(head, "/g/%d"|format(s.id), s.title) }}{% endif %}
 
 <div class="grid2">
@@ -69,9 +69,10 @@
       {% if a.summary %}<div class="muted">{{ a.summary[:200] }}</div>{% endif %}</td>
     <td class="muted">{{ STATUS_JA.get(a.status, a.status) }}{% if a.story_match in MATCH_JA %}<br>{{ MATCH_JA[a.story_match] }}{% endif %}
       {% if a.chars %}<div><a class="btn" href="/a/{{ a.id }}" title="保存した本文（{{ "{:,}".format(a.chars) }}字）">本文を読む</a></div>{% endif %}</td>
-    <td>{% if arts|length > 1 %}<form method="post" action="/g/{{ s.id }}/split" class="inline"><input type="hidden" name="article_id" value="{{ a.id }}"><button class="sub" title="この記事だけ別の記事群にする">外す</button></form>{% endif %}</td>
+    <td>{% if arts|length > 1 %}<form method="post" action="/g/{{ s.id }}/split" class="inline"><input type="hidden" name="article_id" value="{{ a.id }}"><button class="sub" title="この記事だけ別の記事群にする">外す</button></form>
+      <form method="post" action="/a/{{ a.id }}/discard" class="inline"><button class="no" title="この記事だけを破棄する（「破棄した記事」から元に戻せます）">破棄</button></form>{% endif %}</td>
   </tr>
   {% endfor %}
 </table>
-<p class="muted">見出しは元のサイトを、「本文を読む」は保存した本文を開きます。★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。</p>
+<p class="muted">見出しは元のサイトを、「本文を読む」は保存した本文を開きます。★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。要らない記事は「破棄」で一覧・検索から消せます。</p>
 {% endblock %}

@@ -98,6 +98,8 @@ def tag_story(conn: sqlite3.Connection, story_id: int, extract: dict | None, tit
             texts += [str(x) for x in extract.get(k) or []]
     found = matcher.match(texts)
     conn.execute("DELETE FROM story_entities WHERE story_id=?", (story_id,))
+    if not conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone():   # 処理の途中で破棄された
+        return set()
     for eid in found:
         conn.execute("INSERT OR IGNORE INTO story_entities (story_id, entity_id) VALUES (?,?)", (story_id, eid))
     return found

@@ -217,6 +217,11 @@ class LlmStats:
     skipped_reason: str | None = None
 
 
+def _exists(conn: sqlite3.Connection, story_id: int) -> bool:
+    """対象を選んだあと、処理の順番が来るまでに破棄されていないか."""
+    return conn.execute("SELECT 1 FROM stories WHERE id=?", (story_id,)).fetchone() is not None
+
+
 def embed_text(conn: sqlite3.Connection, story_id: int) -> str:
     title, body = story_text(conn, story_id, limit=1200)
     return f"{title}\n{body}"
@@ -246,11 +251,11 @@ def save_result(conn, story_id: int, task: str, model: str, result: dict | None,
 def _save(conn, story_id: int, task: str, model: str, version: str, result: dict | None, error: str | None) -> None:
     conn.execute(
         """INSERT INTO llm_results (story_id, task, model, prompt_version, result, error, created_at)
-           VALUES (?,?,?,?,?,?,?)
+           SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM stories WHERE id=?)   -- 応答を待つ間に破棄されたら残さない
            ON CONFLICT(story_id, task, model, prompt_version) DO UPDATE SET result=excluded.result,
              error=excluded.error, created_at=excluded.created_at""",
         (story_id, task, model, version,
-         json.dumps(result, ensure_ascii=False) if result is not None else None, error, now_iso()))
+         json.dumps(result, ensure_ascii=False) if result is not None else None, error, now_iso(), story_id))
 
 
 def latest_extract(conn: sqlite3.Connection, story_id: int) -> dict | None:
@@ -280,6 +285,8 @@ def run_classify(conn: sqlite3.Connection, client: OllamaClient, lc: LlmConfig, 
     """分野を判定し、判定した記事群の id を返す（このあと振り分け直す）."""
     done = []
     for sid in pending_classify(conn, lc.model, lc.max_classify):
+        if not _exists(conn, sid):
+            continue
         title, body = story_text(conn, sid, limit=CLASSIFY_INPUT_CHARS)
         try:
             res = client.chat_json(CLASSIFY_SYSTEM, f"見出し: {title}\n冒頭:\n{body}", CLASSIFY_SCHEMA)
@@ -361,7 +368,9 @@ def run_embeddings(conn: sqlite3.Connection, client: OllamaClient, limit: int, s
                    batch: int = 16) -> None:
     ids = pending_embeds(conn, limit)
     for i in range(0, len(ids), batch):
-        chunk = ids[i:i + batch]
+        chunk = [sid for sid in ids[i:i + batch] if _exists(conn, sid)]
+        if not chunk:
+            continue
         vecs = client.embed([embed_text(conn, sid) for sid in chunk])
         for sid, v in zip(chunk, vecs):
             conn.execute("UPDATE stories SET embedding=? WHERE id=?", (pack(v), sid))
@@ -374,6 +383,8 @@ def run_extracts(conn: sqlite3.Connection, client: OllamaClient, lc: LlmConfig, 
     """抽出を行い、処理した記事群の id を返す（このあと名寄せと振り分け直しに使う）."""
     done = []
     for sid in pending_extracts(conn, lc.model, limit):
+        if not _exists(conn, sid):
+            continue
         title, body = story_text(conn, sid, limit=lc.max_input_chars)
         t0 = time.monotonic()
         try:
