@@ -12,7 +12,7 @@ main { max-width:none; }
 .row .t { font-weight:600; overflow-wrap:anywhere; } .row .ja { overflow-wrap:anywhere; }
 .row .foot { display:flex; gap:4px 8px; align-items:center; flex-wrap:wrap; }
 .row [data-tag][hidden], .cand .tag[hidden] { display:none; }
-.cand + .cand { margin-top:6px; } .cand label { cursor:pointer; }
+.cand + .cand, .has + .has { margin-top:6px; } .cand label { cursor:pointer; }
 .row[data-done] .t, .row[data-done] .ja { color:var(--muted); font-weight:400; }
 .result, .undo, [data-done] .decide, [data-done] .discard { display:none; }
 [data-done] .result, [data-done] .undo { display:inline-block; } .result { font-weight:700; }
@@ -32,6 +32,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 {% set ret = "/review" ~ ("?case=" ~ (cur.theme_key or cur.id) if cur else "") %}
 {% macro marked(segs) %}{% for s, hit in segs %}{% if hit %}<mark>{{ s }}</mark>{% else %}{{ s }}{% endif %}{% endfor %}{% endmacro %}
 {% macro decide(r, accept, label, key="") %}<form method="post" action="/decide" class="inline decide">{% for c in r.detail.cands %}<input type="hidden" name="case_id" value="{{ c.id }}">{% endfor %}<input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="{{ accept }}"><button {% if not accept %}class="no"{% endif %}>{{ label }}{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button></form>{% endmacro %}
+{% macro reasons(c) %}<ul>{% for x in c.reasons %}<li>{{ x.kind }}「{{ x.text }}」{% if x.where %} <span class="muted">{{ x.where }}</span>{% endif %}</li>{% endfor %}</ul>{% endmacro %}
 {% macro result(key="") %}<span class="tag result"></span> <button type="button" class="sub undo">確認待ちに戻す{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button>{% endmacro %}
 <h1>確認待ち{% if cur %}: {{ cur.name }}{% endif %} <span class="muted"><span id="total">{{ total }}</span> 件{% if total > rows|length %}（うち {{ rows|length }} 件を表示）{% endif %}</span></h1>
 <div class="filters">
@@ -77,9 +78,18 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     {% for c in d.cands %}
     <div class="cand" data-cand="{{ c.id }}" data-name="{{ c.name }}">
       <label>{% if d.cands|length > 1 %}<input type="checkbox" checked autocomplete="off"> {% if loop.index < 10 %}<kbd>{{ loop.index }}</kbd> {% endif %}{% endif %}「{{ c.name }}」に {{ "%.0f"|format(c.score) }} 点</label> <span class="muted">（{{ "%.0f"|format(c.auto) }} 点以上なら自動で付く）</span> <span class="tag" hidden></span>
-      <ul>{% for x in c.reasons %}<li>{{ x.kind }}「{{ x.text }}」{% if x.where %} <span class="muted">{{ x.where }}</span>{% endif %}</li>{% endfor %}</ul>
+      {{ reasons(c) }}
     </div>
     {% endfor %}
+    {% if d.attached %}
+    <h3>すでに付いているテーマ・事案</h3>
+    {% for c in d.attached %}
+    <div class="has" data-cand="{{ c.id }}">
+      <span class="tag {{ c.state }}">{{ STATE_JA[c.state] }}</span> 「{{ c.name }}」{% if c.manual %} <span class="muted">手で付けた</span>{% else %}に {{ "%.0f"|format(c.score) }} 点 <span class="muted">（{{ "%.0f"|format(c.auto) }} 点以上なら自動で付く）</span>{% endif %}
+      {{ reasons(c) }}
+    </div>
+    {% endfor %}
+    {% endif %}
     </div>
     <h3>{{ "本文" if d.body else "本文の抜粋" if d.body_id else "フィードの説明文（本文は未保存）" }}</h3>
     {% if d.partial %}<p class="muted">冒頭だけ保存しています。全文は、元記事を Chrome で開いて拡張から送ると保存できます。</p>{% endif %}
@@ -255,7 +265,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
     const old = detail(row), fresh = page.getElementById(old.id);
     if (!fresh) return;
     // 候補の欄は今の画面のものを使う（読み直したほうには、確認待ちでないテーマも入っている）。理由だけ新しくする
-    old.querySelectorAll(".cand").forEach(c => {
+    old.querySelectorAll(".cand, .has").forEach(c => {
       const ul = fresh.querySelector(`.cand[data-cand="${c.dataset.cand}"] ul`);
       if (ul) c.querySelector("ul").replaceWith(ul);
     });

@@ -489,10 +489,12 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             items = with_extract(conn, rows)
             for r in items:
                 r["title_ja"] = title_ja(conn, r["id"], r["title"])
-                r["detail"] = describe(r, conn.execute(
-                    f"""SELECT cs.*, c.name AS cname, c.definition FROM case_stories cs JOIN cases c ON c.id=cs.case_id
-                        WHERE cs.story_id=? {"" if story else f"AND {state}"} ORDER BY cs.case_id = ? DESC, cs.case_id""",
-                    (r["id"], r["case_id"])).fetchall())
+                links = conn.execute(
+                    """SELECT cs.*, c.name AS cname, c.definition FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                       WHERE cs.story_id=? ORDER BY cs.case_id = ? DESC, cs.case_id""", (r["id"], r["case_id"])).fetchall()
+                r["detail"] = describe(r, links) if story else describe(
+                    r, [x for x in links if x["state"] == "pending"],
+                    [x for x in links if x["state"] in ("auto", "accepted")])
             return render(request, "review.html", rows=items, by_case=by_case, cur=c, total=total)
 
     # ---------- 記事群 ----------
