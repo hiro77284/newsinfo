@@ -16,6 +16,8 @@
 {% endfor %}
 {% endmacro %}
 
+{% macro discard_button(story_id, n, ret="", key="") %}<form method="post" action="/discard" class="inline discard"><input type="hidden" name="story_id" value="{{ story_id }}"><input type="hidden" name="ret" value="{{ ret }}"><button class="no" title="一覧・検索に出なくなり、次の収集でも戻りません（「破棄した記事」から元に戻せます）">破棄{% if n > 1 %}（{{ n }}本）{% endif %}{% if key %} <kbd>{{ key }}</kbd>{% endif %}</button></form>{% endmacro %}
+
 {% macro story(r, ret, case_id=None, kind="event") %}
 <div class="story">
   <div class="t">
@@ -36,6 +38,7 @@
       {% endif %}
       <form method="post" action="/decide"><input type="hidden" name="case_id" value="{{ case_id }}"><input type="hidden" name="story_id" value="{{ r.id }}"><input type="hidden" name="ret" value="{{ ret }}"><input type="hidden" name="accept" value="0"><button class="no">{% if r.state == "pending" %}却下{% else %}外す{% endif %}</button></form>
     {% endif %}
+    {{ discard_button(r.id, r.n_articles, ret) }}
   </div>
 </div>
 {% endmacro %}

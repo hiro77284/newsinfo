@@ -62,6 +62,7 @@ summary { cursor:pointer; }
   <a href="/" {% if p == "/" %}class="cur"{% endif %}>ホーム</a>
   <a href="/review" {% if p.startswith("/review") %}class="cur"{% endif %}>確認待ち</a>
   <a href="/marks" {% if p.startswith("/marks") %}class="cur"{% endif %}>注目・後で読む</a>
+  <a href="/discarded" {% if p.startswith("/discarded") %}class="cur"{% endif %}>破棄した記事</a>
   <a href="/add" {% if p.startswith("/add") %}class="cur"{% endif %}>手動登録</a>
   <a href="/feeds" {% if p.startswith("/feeds") %}class="cur"{% endif %}>取得状況</a>
   <form class="search" action="/search" method="get"><input type="text" name="q" placeholder="見出しを検索" value="{{ q or '' }}"></form>

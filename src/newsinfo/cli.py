@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 
 from .config import load_config
 from .db import connect
+from .discard import discard_article, discard_story, restore_articles
 from .feeds import SitemapIndex, parse_any, split_skipped
 from .manual import PLATFORMS, add_sns_post, add_url
 from .rawstore import RawStore
@@ -93,6 +94,14 @@ def main(argv: list[str] | None = None) -> int:
     ls.add_argument("--kind", choices=["article", "sns_post"])
     ls.add_argument("--days", type=int, default=1)
     ls.add_argument("--limit", type=int, default=50)
+
+    ls.add_argument("--discarded", action="store_true", help="破棄した記事だけを出す（期間は記事の日時で数える）")
+
+    di = sub.add_parser("discard", help="記事を破棄する（一覧・検索に出さず、次の収集でも戻さない）")
+    di.add_argument("id", type=int, nargs="+", help="記事の番号（--group なら記事群の番号）")
+    how = di.add_mutually_exclusive_group()
+    how.add_argument("--group", action="store_true", help="記事群の記事をすべて破棄する")
+    how.add_argument("--undo", action="store_true", help="破棄した記事を元に戻す")
 
     sh = sub.add_parser("show", help="記事を1件表示する")
     sh.add_argument("id", type=int)
@@ -279,6 +288,7 @@ def main(argv: list[str] | None = None) -> int:
         q = ["SELECT a.*, s.name AS src FROM articles a LEFT JOIN sources s ON s.id=a.source_id "
              "WHERE COALESCE(a.published_at, a.first_seen_at) >= ?"]
         params: list = [since]
+        q.append(f"AND a.discarded_at IS {'NOT ' if args.discarded else ''}NULL")
         for col, val in (("a.source_id", args.source), ("a.status", args.status), ("a.kind", args.kind)):
             if val:
                 q.append(f"AND {col}=?")
@@ -290,6 +300,23 @@ def main(argv: list[str] | None = None) -> int:
                   f"[{STATUS_JA.get(r['status'], r['status'])}] {(r['src'] or r['source_id'] or '-')[:16]:<16} "
                   f"{r['title_user'] or r['title'] or r['url']}")
         return 0
+
+    if args.cmd == "discard":
+        if args.undo:
+            n = restore_articles(conn, args.id)
+            run_assign()
+            print(f"記事 {n} 本を元に戻しました")
+            return 0 if n else 1
+        n = bad = 0
+        for i in args.id:
+            try:
+                n += discard_story(conn, i) if args.group else discard_article(conn, i)
+            except ValueError as e:
+                bad = 1
+                print(f"エラー: {e}", file=sys.stderr)
+        run_assign()
+        print(f"記事 {n} 本を破棄しました（元に戻すときは newsinfo discard --undo 記事番号）")
+        return bad
 
     if args.cmd == "show":
         r = conn.execute("SELECT a.*, s.name AS src FROM articles a LEFT JOIN sources s ON s.id=a.source_id "
@@ -305,6 +332,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"正規 URL: {r['canonical_url']}")
         print(f"情報源: {r['src'] or r['source_id']}　種類: {r['kind']}　言語: {r['lang'] or '-'}　"
               f"公開: {local(r['published_at'])}　状態: {STATUS_JA.get(r['status'], r['status'])}")
+        if r["discarded_at"]:
+            print(f"破棄: {local(r['discarded_at'])}")
         if r["credit"]:
             print(f"配信元クレジット: {r['credit']}")
         if r["fetch_error"]:
@@ -475,8 +504,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {f['source_id']:<16} {(f['label'] or '')[:14]:<14} 最終成功 {local(f['last_success'])}  "
                   f"{f['last_items'] if f['last_items'] is not None else '-':>4}件  {state}")
         print("記事（状態別）:")
-        for r in conn.execute("SELECT status, COUNT(*) n FROM articles GROUP BY status ORDER BY n DESC"):
+        for r in conn.execute("SELECT status, COUNT(*) n FROM articles WHERE discarded_at IS NULL GROUP BY status ORDER BY n DESC"):
             print(f"  {STATUS_JA.get(r['status'], r['status'])}: {r['n']}")
+        n = conn.execute("SELECT COUNT(*) FROM articles WHERE discarded_at IS NOT NULL").fetchone()[0]
+        if n:
+            print(f"  破棄した記事: {n}")
         return 0
     return 0
 

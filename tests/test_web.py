@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from newsinfo.digest import build_digest  # noqa: E402
 from newsinfo.sources import load_sources, sync_sources  # noqa: E402
 from newsinfo.store import add_version, insert_article  # noqa: E402
-from newsinfo.stories import _merge, _refresh_story, assign_stories, split_article  # noqa: E402
+from newsinfo.stories import _merge, refresh_story, assign_stories, split_article  # noqa: E402
 from newsinfo.themes import ThemeDef, assign_cases, sync_themes  # noqa: E402
 from newsinfo.web import _words, create_app, reassign  # noqa: E402
 
@@ -396,7 +396,7 @@ def test_changed_title_survives_regroup(web, conn):
     keep, drop = sorted((sa, sb))
     _merge(conn, keep, drop)
     conn.execute("UPDATE sources SET primary_src=(id=(SELECT source_id FROM articles WHERE id=?))", (b,))
-    _refresh_story(conn, keep)
+    refresh_story(conn, keep)
     conn.commit()
     assert conn.execute("SELECT lead_article_id FROM stories WHERE id=?", (keep,)).fetchone()[0] == b
     assert title(keep) == "手の見出し"
@@ -410,7 +410,7 @@ def test_changed_title_survives_regroup(web, conn):
     new = split_article(conn, a)
     assert (title(keep), title(new)) == ("福岡の件", "手の見出し")
     insert_article(conn, url="https://bbc.com/news/fukuoka", source_id="bbc", origin="feed", title="Updated")
-    _refresh_story(conn, keep)
+    refresh_story(conn, keep)
     conn.commit()
     assert title(keep) == "福岡の件"
 

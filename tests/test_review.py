@@ -10,6 +10,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from newsinfo.detail import excerpts  # noqa: E402
+from newsinfo.discard import discard_article  # noqa: E402
 from newsinfo.llm import LlmConfig, LlmStats, OllamaClient, is_foreign_title, run_titles, title_ja  # noqa: E402
 from newsinfo.rawstore import RawStore  # noqa: E402
 from newsinfo.runner import CollectStats, DomainThrottle, fetch_bodies, make_client  # noqa: E402
@@ -181,4 +182,7 @@ def test_fetch_body(web, conn, cfg):  # noqa: F811
     stats = CollectStats()
     fetch_bodies(conn, cfg, make_client(cfg, httpx.MockTransport(handler)), DomainThrottle(0), stats, RawStore(cfg.raw_dir))
     assert len(calls) == n
+    discard_article(conn, ids["ng"])
+    r = c.post(f"/a/{ids['ng']}/fetch", headers=JS)
+    assert r.status_code == 400 and "破棄" in r.json()["msg"] and len(calls) == n
     assert c.post("/a/99999/fetch", headers=JS).status_code == 400

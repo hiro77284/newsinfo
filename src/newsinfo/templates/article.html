@@ -3,11 +3,13 @@
 {% block title %}{{ a.title_user or a.title or "記事 %d"|format(a.id) }}{% endblock %}
 {% block body %}
 {% if a.story_id %}<p style="margin:0"><a href="/g/{{ a.story_id }}">← 記事群 {{ a.story_id }}</a></p>{% endif %}
+{% if a.discarded_at %}<div class="msg">{{ a.discarded_at | dt("full") }} に破棄した記事です。<form method="post" action="/a/{{ a.id }}/restore" class="inline"><button class="sub">元に戻す</button></form></div>{% endif %}
 <h1>{{ a.title_user or (ver.title if ver) or a.title or "(見出しなし)" }} <span class="muted">記事 {{ a.id }}</span></h1>
 <p class="muted">{{ a.src or a.source_id or "-" }}　{{ (a.published_at or a.first_seen_at) | dt("full") }}　{{ STATUS_JA.get(a.status, a.status) }}
   {% if sns %}　投稿者: {{ sns.author_name }} {{ sns.author_handle or "" }}{% elif a.author %}　著者: {{ a.author }}{% endif %}
   {% if a.credit %}　配信元: {{ a.credit }}{% endif %}
   {% if a.url.startswith(("http://", "https://")) %}　<a href="{{ a.url }}" target="_blank" rel="noopener noreferrer">元記事</a>{% endif %}</p>
+{% if not a.discarded_at %}<div><form method="post" action="/a/{{ a.id }}/discard" class="inline"><button class="no" title="この記事だけを破棄する（「破棄した記事」から元に戻せます）">破棄</button></form></div>{% endif %}
 {{ title_form(a, "/a/%d"|format(a.id), a.title_user or (ver.title if ver) or a.title, "一覧に出る記事群の見出しは、代表記事（★）の見出しを変えると変わります。") }}
 
 {% if ver %}
