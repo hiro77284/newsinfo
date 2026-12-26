@@ -194,7 +194,7 @@ def fetch_bodies(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thro
         conn.commit()
 
 
-def fetch_one_body(conn, cfg, client, throttle, stats, raw, a) -> None:
+def fetch_one_body(conn, cfg, client, throttle, stats, raw, a, origin: str = "auto") -> None:
     throttle.wait(a["url"])
     try:
         r = client.get(a["url"])
@@ -211,7 +211,7 @@ def fetch_one_body(conn, cfg, client, throttle, stats, raw, a) -> None:
         _fail(conn, a, str(e)[:300])
         stats.bodies_failed += 1
         return
-    save_page(conn, cfg, raw, a, r.content, r.content_type, origin="auto", stats=stats)
+    save_page(conn, cfg, raw, a, r.content, r.content_type, origin=origin, stats=stats)
 
 
 def save_page(conn, cfg: Config, raw: RawStore, a, content: bytes, content_type: str | None,

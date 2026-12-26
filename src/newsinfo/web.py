@@ -31,10 +31,10 @@ from pydantic import BaseModel
 
 from .config import Config
 from .db import connect, open_db
-from .detail import Describer
+from .detail import Describer, fetch_error_ja
 from .discard import discard_article, discard_story, list_discarded, restore_articles, restore_story
 from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords, title_ja
-from .manual import PLATFORMS, add_sns_post, add_url, capture
+from .manual import PLATFORMS, add_sns_post, add_url, capture, fetch_article
 from .pipeline import tag_new_stories
 from .store import latest_version
 from .stories import MARKS, TITLE_MAX, assign_stories, marks_of, set_mark, set_title, split_article
@@ -48,14 +48,14 @@ STATE_JA = {"auto": "自動", "pending": "確認待ち", "accepted": "承認", "
 MATCH_JA = {"url": "URL一致", "simhash": "本文一致", "title": "見出し一致", "embedding": "埋め込み", "split": "分割"}
 STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭のみ", "headline": "見出しのみ",
              "failed": "取得失敗", "deleted": "削除済み"}
-ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録"}
+ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録", "request": "画面の操作で取得"}
 REVIEW_LIMIT = 300      # 確認待ちの一覧に一度に出す件数
 DAYS_CHOICES = (1, 3, 7, 30, 90)
 FONT_SIZES = {"small": ("小", 0.9), "normal": ("標準", 1), "large": ("大", 1.2), "xlarge": ("特大", 1.4)}   # 表示名と倍率
 FONT_COOKIE = "newsinfo_font"
 FONT_COOKIE_AGE = 400 * 86400          # Chrome が認める上限（秒）
 MAX_CAPTURE_BYTES = 30 * 1024 * 1024   # 拡張から受け取る1件の上限（拡張側は HTML 20MB まで）
-CAPTURE_FETCH_TIMEOUT = 15             # URL だけ送られたときの本文取得の上限（秒）。拡張は 30 秒で待つのをやめる
+CAPTURE_FETCH_TIMEOUT = 15             # 人の操作でその場で本文を取るときの上限（秒）。拡張は 30 秒で待つのをやめる
 JAPANESE = re.compile(r"[\u3005-\u30ff\u3400-\u9fff\uf900-\ufaff\uff66-\uff9f]")   # かな・カナ・漢字
 
 
@@ -171,6 +171,12 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             d["marks"] = marks_of(conn, r["id"])
             out.append(d)
         return out
+
+    def quick_client():
+        """人が待っている間に本文を取りに行くためのクライアント（短い時間で1回だけ）."""
+        from .runner import make_client
+        return make_client(replace(cfg, http={**(cfg.http or {}), "timeout": CAPTURE_FETCH_TIMEOUT, "max_retries": 0}),
+                           transport=fetch_transport)
 
     # ---------- 認証と CSRF ----------
     def check_api(request: Request) -> tuple[int, str] | None:
@@ -454,22 +460,26 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     # ---------- 確認待ち ----------
     @app.get("/review", response_class=HTMLResponse)
-    def review_page(request: Request, case: str = ""):
+    def review_page(request: Request, case: str = "", story: int = 0):
+        """story を指定すると、その記事群だけを本文の全文つきで出す（本文を取得したあと、画面の詳細を差し替えるため）."""
         with db() as conn:
             where, params = "", []
             c = resolve_case(conn, case) if case else None
             if c:
                 where, params = "AND cs.case_id=?", [c["id"]]
+            state = "cs.state='pending'"
+            if story:    # 開いている間に自動で付いた・承認したものも出せるように、状態は問わない
+                state, where, params = "cs.story_id=?", "", [story]
             rows = conn.execute(
                 f"""SELECT s.*, cs.case_id, cs.state, cs.score, cs.reason, c.name AS cname, c.definition, a.url, src.name AS src
                     FROM case_stories cs JOIN cases c ON c.id=cs.case_id JOIN stories s ON s.id=cs.story_id
                     LEFT JOIN articles a ON a.id=s.lead_article_id LEFT JOIN sources src ON src.id=a.source_id
-                    WHERE cs.state='pending' {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT {REVIEW_LIMIT}""",
+                    WHERE {state} {where} ORDER BY cs.case_id, s.first_published_at DESC LIMIT {REVIEW_LIMIT}""",
                 params).fetchall()
             by_case = conn.execute("""SELECT c.id, c.theme_key, c.name, COUNT(*) AS n FROM case_stories cs
                                       JOIN cases c ON c.id=cs.case_id WHERE cs.state='pending'
                                       GROUP BY c.id ORDER BY c.id""").fetchall()
-            describe = Describer(conn)
+            describe = Describer(conn, full=bool(story))
             items = with_extract(conn, rows)
             for r in items:
                 r["title_ja"] = title_ja(conn, r["id"], r["title"])
@@ -535,6 +545,20 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                     return PlainTextResponse("この版は見つかりません", status_code=404)
             sns = conn.execute("SELECT * FROM sns_posts WHERE article_id=?", (aid,)).fetchone()
             return render(request, "article.html", a=a, ver=ver, versions=versions, sns=sns)
+
+    @app.post("/a/{aid}/fetch")
+    def article_fetch(request: Request, aid: int, ret: str = Form("")):
+        """選んだ1記事の本文を、その場で取りに行く（見出しだけの情報源でも）."""
+        client = quick_client()
+        try:
+            with db() as conn:
+                status, err = fetch_article(conn, cfg, aid, client)
+        except ValueError as e:
+            return done(request, "/review", f"エラー: {e}")
+        finally:
+            client.close()
+        return done(request, _safe_ret(ret, f"/a/{aid}"), f"エラー: {fetch_error_ja(err)}" if err else
+                    "本文を保存しました" + ("（冒頭だけ）" if status == "partial" else ""), 502)
 
     @app.post("/a/{aid}/title")
     def article_title(aid: int, title: str = Form(""), reset: int = Form(0), ret: str = Form("")):
@@ -680,14 +704,10 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     @app.post("/api/capture")
     def api_capture(item: CaptureIn):
-        from .runner import make_client
         heading = " ".join((item.heading or "").split())
         if len(heading) > TITLE_MAX:     # 記事を保存する前に確かめる
             return JSONResponse({"error": f"見出しは{TITLE_MAX}字までです（{len(heading)}字）"}, status_code=400)
-        client = None
-        if not item.html:
-            quick = replace(cfg, http={**(cfg.http or {}), "timeout": CAPTURE_FETCH_TIMEOUT, "max_retries": 0})
-            client = make_client(quick, transport=fetch_transport)
+        client = None if item.html else quick_client()
         try:
             with db() as conn:
                 try:
