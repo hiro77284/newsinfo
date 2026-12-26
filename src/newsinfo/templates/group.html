@@ -4,7 +4,7 @@
 {% block body %}
 <h1>{{ s.title or "(見出しなし)" }} <span class="muted">記事群 {{ s.id }}</span></h1>
 <p class="muted">{{ s.first_published_at | dt("full") }} 〜 {{ s.last_published_at | dt("full") }}　記事 {{ s.n_articles }} 本 / 情報源 {{ s.n_sources }}</p>
-<p>{{ mark_buttons(s.id, marks, "/g/%d"|format(s.id)) }} {{ discard_button(s.id, s.n_articles) }}</p>
+<p>{{ mark_buttons(s.id, marks, "/g/%d"|format(s.id)) }} {{ discard_button(s.id, s.n_articles) }} <button type="button" class="sub" id="close" hidden>閉じる（W）</button> <span class="muted" id="close-msg" role="status"></span></p>
 {% if head %}{{ title_form(head, "/g/%d"|format(s.id), s.title) }}{% endif %}
 
 <div class="grid2">
@@ -75,4 +75,27 @@
   {% endfor %}
 </table>
 <p class="muted">見出しは元のサイトを、「本文を読む」は保存した本文を開きます。★ は代表記事。別の出来事が混ざっていたら「外す」でこの記事群から分けられます。要らない記事は「破棄」で一覧・検索から消せます。</p>
+<script>
+(() => {
+  // ブラウザは、ほかの画面から開いたタブか、履歴のないタブだけを閉じさせる。確認待ちからは rel="opener" で開くので、
+  // このページでテーマを付け外ししたあと（履歴が増える）でも閉じられる
+  function shut() {
+    window.close();
+    setTimeout(() => {   // まだ動いていれば、閉じられなかった
+      document.getElementById("close-msg").textContent = "このタブはブラウザの制限で閉じられません。Ctrl+W で閉じてください。";
+    }, 300);
+  }
+  const button = document.getElementById("close");
+  button.hidden = !window.opener;   // 確認待ちから開いたタブにだけ出す
+  button.addEventListener("click", shut);
+  document.addEventListener("keydown", e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.repeat) return;
+    if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+    // 日本語入力がオンだと key が Process になるので、キーの位置で判断する
+    if (e.key.toLowerCase() !== "w" && !(e.key === "Process" && e.code === "KeyW")) return;
+    e.preventDefault();
+    shut();
+  });
+})();
+</script>
 {% endblock %}
