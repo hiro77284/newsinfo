@@ -141,7 +141,11 @@ def sync_sources(conn: sqlite3.Connection, defs: list[SourceDef]) -> None:
              int(d.fetch_manual),
              d.interval_min, d.notes, json.dumps(d.exclude_urls) if d.exclude_urls else None,
              int(d.enabled), now, now))
-        for key in d.domains + d.url_prefixes:
+        keys = d.domains + d.url_prefixes
+        # 台帳で消した domains・url_prefixes は、DB からも消す（残ると、そのドメインの記事がこの情報源のままになる）
+        conn.execute(f"DELETE FROM source_domains WHERE source_id=? AND domain NOT IN ({','.join('?' * len(keys))})",
+                     (d.id, *keys))
+        for key in keys:
             conn.execute("INSERT INTO source_domains (domain, source_id) VALUES (?,?) "
                          "ON CONFLICT(domain) DO UPDATE SET source_id=excluded.source_id", (key, d.id))
         for fd in d.feeds:
@@ -174,6 +178,16 @@ def lookup_source(conn: sqlite3.Connection, url: str) -> str | None:
         if r:
             return r["source_id"]
     return None
+
+
+def feed_article_source(conn: sqlite3.Connection, url: str, feed_source: str) -> str:
+    """フィードで見つけた記事の情報源を返す.
+
+    台帳に domains・url_prefixes の合う情報源があればそれ、なければフィードの情報源にする。自動登録しただけの
+    情報源（auto:<ドメイン>）より、フィードの情報源を優先する（記事の URL から著者が分からないサイトのため）。
+    """
+    sid = lookup_source(conn, url)
+    return feed_source if sid is None or sid.startswith("auto:") else sid
 
 
 def resolve_source(conn: sqlite3.Connection, url: str, kind: str = "unknown", name: str | None = None) -> str:

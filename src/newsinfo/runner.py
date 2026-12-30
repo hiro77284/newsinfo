@@ -16,7 +16,7 @@ from .config import Config
 from .feeds import FeedParseError, SitemapIndex, parse_any, parse_sitemap, split_skipped
 from .httpclient import HttpClient
 from .rawstore import RawStore
-from .sources import lookup_source
+from .sources import feed_article_source
 from .store import add_version, insert_article
 from .urls import canon_url, host_of
 from .util import now_iso, unescape_all
@@ -134,13 +134,16 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
                 it.published_at = None
                 n_future += 1
             url = canon_url(it.url)
-            sid = lookup_source(conn, url) or f["source_id"]
+            sid = feed_article_source(conn, url, f["source_id"])
             status = "pending" if f["fetch_body"] else "headline"
             if any(p.search(url) for p in excludes):
                 status = "headline"   # 動画ページなど本文のないページは見出しだけ残す
-            _, new = insert_article(conn, url=url, source_id=sid, origin="sitemap" if f["type"] == "sitemap" else "feed",
+            aid, new = insert_article(conn, url=url, source_id=sid, origin="sitemap" if f["type"] == "sitemap" else "feed",
                                     title=it.title, summary=it.summary, published_at=it.published_at,
                                     author=it.author, lang=it.lang or f["src_lang"], feed_url=f["url"], status=status)
+            if not new:
+                # 先に手動で登録されて「未分類の情報源」になっていた記事は、フィードの情報源に直す
+                conn.execute("UPDATE articles SET source_id=? WHERE id=? AND source_id LIKE 'auto:%'", (sid, aid))
             n_new += new
         stats.new_articles += n_new
         stats.feeds_ok += 1
