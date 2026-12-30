@@ -1,7 +1,7 @@
 """Web 画面（構想書 10章）。CLI と同じ関数を通して、見る・承認／却下・事案を作る（キーワードを変える）・手動で登録する.
 
 - FastAPI + Jinja2。フォームの送信だけで動く作り（secinfo と同じ）。JavaScript を使うのは、キー操作と
-  左右分割のある確認待ち（review.html）だけ。
+  左右分割のある確認待ち（review.html）と、記事群のタブを閉じる・検索結果をまとめて選ぶ小さな処理だけ。
 - 既定はサーバ自身（127.0.0.1:8766）だけで待ち受け、SSH のポート転送で見る。
   LAN に公開するときは環境変数 NEWSINFO_WEB_PASSWORD を設定すると Basic 認証がかかる。
 - /api/ は Chrome 拡張（extension/）の受け口。環境変数 NEWSINFO_CAPTURE_TOKEN のトークンで認証する
@@ -38,8 +38,8 @@ from .manual import PLATFORMS, add_sns_post, add_url, capture, fetch_article
 from .pipeline import tag_new_stories
 from .store import latest_version
 from .stories import MARKS, TITLE_MAX, assign_stories, marks_of, set_mark, set_title, split_article
-from .themes import (DuplicateCase, assign_cases, close_case, create_case, decide, delete_case, reopen_case, resolve_case,
-                     undo_decision, update_case)
+from .themes import (BulkDecision, DuplicateCase, assign_cases, close_case, create_case, decide, decide_many, delete_case,
+                     reopen_case, resolve_case, undo_decision, undo_many, update_case)
 
 log = logging.getLogger(__name__)
 TEMPLATES = Path(__file__).parent / "templates"
@@ -50,6 +50,8 @@ STATUS_JA = {"pending": "本文待ち", "ok": "本文あり", "partial": "冒頭
              "failed": "取得失敗", "deleted": "削除済み"}
 ORIGIN_JA = {"auto": "自動取得", "browser": "ブラウザから送信", "manual": "手動登録", "request": "画面の操作で取得"}
 REVIEW_LIMIT = 300      # 確認待ちの一覧に一度に出す件数
+SEARCH_LIMIT = 500      # 検索結果に一度に出す件数（一括で分類できる件数でもある）
+BULK_UNDO_KEEP = 20     # 取り消せる一括分類の数
 DAYS_CHOICES = (1, 3, 7, 30, 90)
 FONT_SIZES = {"small": ("小", 0.9), "normal": ("標準", 1), "large": ("大", 1.2), "xlarge": ("特大", 1.4)}   # 表示名と倍率
 FONT_COOKIE = "newsinfo_font"
@@ -120,6 +122,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
     password = os.environ.get("NEWSINFO_WEB_PASSWORD")
     token = (os.environ.get("NEWSINFO_CAPTURE_TOKEN") or "").strip()
     llm_cfg = LlmConfig.from_config(cfg)
+    bulk_ops: dict[str, BulkDecision] = {}   # 一括分類の取り消し用。メモリに持つだけなので、再起動すると取り消せない
     connect(cfg.db_path).close()   # 起動時に一度だけスキーマの確認・移行を行う
 
     def fmt(ts: str | None, style: str = "md") -> str:
@@ -146,7 +149,7 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
         ctx.setdefault("msg", request.query_params.get("msg"))
         size = request.cookies.get(FONT_COOKIE)
         ctx["font_size"] = size if size in FONT_SIZES else "normal"
-        url = request.url.remove_query_params("msg")   # 文字サイズを変えたあとに戻る先
+        url = request.url.remove_query_params(["msg", "undo"])   # 文字サイズを変えたあとに戻る先
         ctx["here"] = url.path + (f"?{url.query}" if url.query else "")
         return tpl.TemplateResponse(request, name, ctx)
 
@@ -632,20 +635,70 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
             sid = conn.execute("SELECT story_id FROM articles WHERE id=?", (aid,)).fetchone()[0]
         return done(request, f"/g/{sid}" if sid else f"/a/{aid}", f"記事 {aid} を元に戻しました")
 
-    # ---------- 検索 ----------
+    # ---------- 検索と、結果の一括分類 ----------
     @app.get("/search", response_class=HTMLResponse)
-    def search(request: Request, q: str = "", days: int = 30):
-        rows = []
+    def search(request: Request, q: str = "", days: int = 30, title: int = 0, undo: str = ""):
+        """title=1 なら見出しだけを探す（説明文を見ない）。undo は直前の一括操作の番号."""
+        rows, total, cases = [], 0, []
         with db() as conn:
             if q.strip():
                 like = f"%{q.strip()}%"
-                rows = conn.execute(
-                    """SELECT s.*, a.url, src.name AS src FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
-                       LEFT JOIN sources src ON src.id=a.source_id
-                       WHERE s.last_published_at >= ? AND s.id IN (SELECT story_id FROM articles
-                             WHERE title LIKE ? OR title_user LIKE ? OR summary LIKE ?)
-                       ORDER BY s.first_published_at DESC LIMIT 200""", (_since(days), like, like, like)).fetchall()
-            return render(request, "search.html", rows=with_extract(conn, rows), q=q, days=days)
+                cols = ("title", "title_user") if title else ("title", "title_user", "summary")
+                where = f"""s.last_published_at >= ? AND s.id IN (SELECT story_id FROM articles
+                            WHERE {' OR '.join(f'{c} LIKE ?' for c in cols)})"""
+                params = [_since(days), *[like] * len(cols)]
+                total = conn.execute(f"SELECT COUNT(*) FROM stories s WHERE {where}", params).fetchone()[0]
+                rows = with_extract(conn, conn.execute(
+                    f"""SELECT s.*, a.url, src.name AS src FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
+                        LEFT JOIN sources src ON src.id=a.source_id
+                        WHERE {where} ORDER BY s.first_published_at DESC LIMIT {SEARCH_LIMIT}""", params).fetchall())
+                for r in rows:
+                    r["links"] = conn.execute(
+                        """SELECT c.name, cs.state FROM case_stories cs JOIN cases c ON c.id=cs.case_id
+                           WHERE cs.story_id=? AND cs.state != 'rejected' ORDER BY c.id""", (r["id"],)).fetchall()
+                cases = conn.execute("""SELECT id, name, parent_id FROM cases WHERE enabled=1 AND state != 'closed'
+                                        ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
+        return render(request, "search.html", rows=rows, total=total, q=q, days=days, title=title, cases=cases,
+                      undo=undo if undo in bulk_ops else "")
+
+    @app.post("/bulk")
+    def bulk_post(case_id: str = Form(""), story_id: list[int] = Form([]), accept: int = Form(...),
+                  ret: str = Form("")):
+        """検索結果で選んだ記事群を、1つのテーマ・事案にまとめて付ける・外す."""
+        dest = _safe_ret(ret, "/search")
+        if not story_id:
+            return back(dest, "エラー: 記事を選んでください")
+        if not case_id.isdigit():
+            return back(dest, "エラー: テーマ・事案を選んでください")
+        with db() as conn:
+            c = conn.execute("SELECT id, name FROM cases WHERE id=? AND enabled=1 AND state != 'closed'",
+                             (int(case_id),)).fetchone()
+            if not c:
+                return back(dest, "エラー: テーマ・事案が見つかりません（終了・削除された可能性があります）")
+            b = decide_many(conn, c["id"], story_id, accept=bool(accept))
+        msg = f"{len(b.before)} 件を「{c['name']}」" + ("に付けました" if accept else "から外しました")
+        if b.same:
+            msg += f"。{b.same} 件は" + ("すでに承認済みです" if accept else "もともと付いていません")
+        if b.missing:
+            msg += f"。{b.missing} 件は破棄か統合されていて、見つかりませんでした"
+        if b.before:
+            key = secrets.token_hex(8)
+            bulk_ops[key] = b
+            while len(bulk_ops) > BULK_UNDO_KEEP:
+                bulk_ops.pop(next(iter(bulk_ops)), None)
+            dest += ("&" if "?" in dest else "?") + urlencode({"undo": key})
+        return back(dest, msg)
+
+    @app.post("/bulk/undo")
+    def bulk_undo(undo: str = Form(""), ret: str = Form("")):
+        dest = _safe_ret(ret, "/search")
+        b = bulk_ops.pop(undo, None)
+        if not b:
+            return back(dest, "エラー: この操作はもう取り消せません")
+        with db() as conn:
+            n = undo_many(conn, b)
+        left = len(b.before) - n
+        return back(dest, f"{n} 件を元の状態に戻しました" + (f"。{left} 件は、そのあと変わったためそのままです" if left else ""))
 
     # ---------- 手動登録 ----------
     @app.get("/add", response_class=HTMLResponse)
