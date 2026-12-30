@@ -1,13 +1,53 @@
 {% extends "base.html" %}
 {% from "_macros.html" import story %}
 {% block title %}検索{% endblock %}
+{% block head %}
+<style>
+.bulk { position:sticky; top:0; z-index:1; display:flex; gap:8px 12px; flex-wrap:wrap; align-items:center; margin:12px 0 4px; padding:8px 12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; }
+.bulk select { max-width:100%; } .bulk button:disabled { opacity:.5; cursor:not-allowed; }
+.story:has(input[name=story_id]:checked) { background:#ddf4ff; }
+</style>
+{% endblock %}
 {% block body %}
+{% set ret = "/search?" ~ ({"q": q, "days": days, "title": title} | urlencode) %}
+{% if undo %}<form method="post" action="/bulk/undo" style="margin-bottom:12px"><input type="hidden" name="undo" value="{{ undo }}"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub">いまの一括操作を取り消す</button></form>{% endif %}
 <h1>検索</h1>
 <form method="get" action="/search" class="filters">
   <input type="text" name="q" value="{{ q }}" class="wide" placeholder="見出し・説明文に含まれる語">
+  <label><input type="checkbox" name="title" value="1" {% if title %}checked{% endif %}> 見出しだけを探す</label>
   <select name="days">{% for d in DAYS_CHOICES %}<option value="{{ d }}" {% if d == days %}selected{% endif %}>{{ d }}日</option>{% endfor %}</select>
   <button>検索</button>
 </form>
-{% if q %}<p class="muted">{{ rows|length }} 件（テーマに付いていない記事群も含む）</p>{% endif %}
-{% for r in rows %}{{ story(r, "/search?" ~ {"q": q, "days": days} | urlencode) }}{% endfor %}
+{% if q %}<p class="muted">{{ total }} 件（テーマに付いていない記事群も含む）{% if total > rows|length %}。新しいほうから {{ rows|length }} 件を表示しています{% endif %}</p>{% endif %}
+{% if rows %}
+<form method="post" action="/bulk" class="bulk" id="bulk">
+  <input type="hidden" name="ret" value="{{ ret }}">
+  <label id="all" hidden><input type="checkbox" autocomplete="off"> すべて選ぶ</label>
+  <span id="count" class="muted" role="status">記事を選んで、まとめて分類できます</span>
+  <select name="case_id" required autocomplete="off" aria-label="テーマ・事案"><option value="">テーマ・事案を選ぶ</option>{% for c in cases %}<option value="{{ c.id }}">{% if c.parent_id %}└ {% endif %}{{ c.name }}</option>{% endfor %}</select>
+  <button name="accept" value="1">に付ける</button>
+  <button name="accept" value="0" class="no">から外す</button>
+</form>
+{% endif %}
+{% for r in rows %}{{ story(r, ret, pick="bulk") }}{% endfor %}
+{% if rows %}
+<script>
+(() => {
+  const form = document.getElementById("bulk"), all = document.querySelector("#all input");
+  const boxes = [...document.querySelectorAll(".story input[type=checkbox]")];
+  function draw() {
+    const n = boxes.filter(b => b.checked).length;
+    all.checked = n === boxes.length;
+    all.indeterminate = n > 0 && n < boxes.length;
+    document.getElementById("count").textContent = `${boxes.length} 件中 ${n} 件を選択中`;
+    form.querySelectorAll("button").forEach(b => { b.disabled = !n; });
+  }
+  all.addEventListener("change", () => { boxes.forEach(b => { b.checked = all.checked; }); draw(); });
+  boxes.forEach(b => b.addEventListener("change", draw));
+  window.addEventListener("pageshow", draw);   // 「戻る」で開き直したとき、選択が残っていることがある
+  document.getElementById("all").hidden = false;
+  draw();
+})();
+</script>
+{% endif %}
 {% endblock %}

@@ -296,6 +296,64 @@ def decide(conn: sqlite3.Connection, case_id: int, story_id: int, accept: bool) 
     conn.commit()
 
 
+@dataclass
+class BulkDecision:
+    """一括で付けた・外した結果。before は取り消し用（変えた記事群 → 変える前の (state, decided_at)、なければ None）."""
+    case_id: int
+    state: str
+    at: str
+    before: dict[int, tuple[str, str | None] | None] = field(default_factory=dict)
+    same: int = 0       # もともと付いていた（外すときは、付いていなかった）
+    missing: int = 0    # 破棄・統合されて、もうない記事群
+
+
+def decide_many(conn: sqlite3.Connection, case_id: int, story_ids: list[int], accept: bool) -> BulkDecision:
+    """複数の記事群を、1つのテーマ・事案にまとめて付ける・外す（全部できるか、何も変わらないか）.
+
+    自動で付いているものを付けると「承認」になり、以後の振り分けで外れなくなる。
+    付いていない記事群は、外しても何も記録しない（あとでキーワードに当たれば付く）。
+    """
+    b = BulkDecision(case_id, "accepted" if accept else "rejected", now_iso())
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        for sid in dict.fromkeys(story_ids):
+            if not conn.execute("SELECT 1 FROM stories WHERE id=?", (sid,)).fetchone():
+                b.missing += 1
+                continue
+            r = conn.execute("SELECT state, decided_at FROM case_stories WHERE case_id=? AND story_id=?",
+                             (case_id, sid)).fetchone()
+            if (r and r["state"] == b.state) or (not r and not accept):
+                b.same += 1
+                continue
+            b.before[sid] = (r["state"], r["decided_at"]) if r else None
+            conn.execute(
+                """INSERT INTO case_stories (case_id, story_id, score, reason, state, created_at, decided_at)
+                   VALUES (?,?,0,'手動',?,?,?)
+                   ON CONFLICT(case_id, story_id) DO UPDATE SET state=excluded.state, decided_at=excluded.decided_at""",
+                (case_id, sid, b.state, b.at, b.at))
+        refresh_last_story(conn, case_id)
+    return b
+
+
+def undo_many(conn: sqlite3.Connection, b: BulkDecision) -> int:
+    """decide_many の前の状態に戻し、戻した数を返す。そのあと別の操作で変わったものは、そのままにする."""
+    n = 0
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    with conn:
+        for sid, old in b.before.items():
+            key = (b.case_id, sid, b.state, b.at)
+            where = "WHERE case_id=? AND story_id=? AND state=? AND decided_at=?"
+            if old:
+                cur = conn.execute(f"UPDATE case_stories SET state=?, decided_at=? {where}", (*old, *key))
+            else:
+                cur = conn.execute(f"DELETE FROM case_stories {where}", key)
+            n += cur.rowcount
+        refresh_last_story(conn, b.case_id)
+    return n
+
+
 def undo_decision(conn: sqlite3.Connection, case_id: int, story_id: int) -> bool:
     """直前の承認・却下を取り消して確認待ちに戻す。戻すものがなければ False."""
     cur = conn.execute("""UPDATE case_stories SET state='pending', decided_at=NULL
