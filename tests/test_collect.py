@@ -161,3 +161,39 @@ def test_migrate_adds_exclude_column(tmp_path):
     conn = connect(p)
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(sources)")}
     assert "exclude_urls" in cols
+
+
+YAHOO = "https://news.yahoo.co.jp"
+
+
+def _yahoo_yaml(prefix: str = "") -> str:
+    return "sources:\n" + "".join(f"""
+  - id: yahoo-{a}
+    kind: blog
+    {prefix if a == 'a' else ''}
+    fetch: {{body: false}}
+    feeds:
+      - {{url: "{YAHOO}/users/expert/{a}", type: links, label: {a}, link_pattern: '/expert/articles/[0-9A-Za-z]+$'}}
+""" for a in ("a", "b"))
+
+
+def test_authors_without_url_prefix(conn, cfg):
+    """記事の URL に著者名が入らないサイトでも、フィードごとに著者を分ける."""
+    # 以前に url_prefixes を書いていた場合も、台帳から消せば効かなくなる
+    cfg.sources_file.write_text(_yahoo_yaml("url_prefixes: [news.yahoo.co.jp/expert/articles]"), encoding="utf-8")
+    setup(conn, cfg)
+    assert lookup_source(conn, f"{YAHOO}/expert/articles/zz") == "yahoo-a"
+    cfg.sources_file.write_text(_yahoo_yaml(), encoding="utf-8")
+    setup(conn, cfg)
+    assert lookup_source(conn, f"{YAHOO}/expert/articles/zz") is None
+
+    # 先に手動で送った記事（未分類の情報源 auto:yahoo.co.jp になる）。b1 はあとで b のページでも見つかる
+    for u in (f"{YAHOO}/expert/articles/b1", f"{YAHOO}/expert/articles/c1"):
+        add_url(conn, cfg, u, fetch=False)
+    client, _ = mock_client({
+        f"{YAHOO}/users/expert/a": b'<a href="/expert/articles/a1">A one</a>',
+        f"{YAHOO}/users/expert/b": b'<a href="/expert/articles/b1">B one</a><a href="/expert/articles/b2">B two</a>',
+    })
+    collect_feeds(conn, cfg, client, DomainThrottle(0), CollectStats())
+    got = {r["url"].rsplit("/", 1)[-1]: r["source_id"] for r in conn.execute("SELECT url, source_id FROM articles")}
+    assert got == {"a1": "yahoo-a", "b1": "yahoo-b", "b2": "yahoo-b", "c1": "auto:yahoo.co.jp"}

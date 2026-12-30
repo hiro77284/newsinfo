@@ -212,6 +212,22 @@ sources:
     fetch: {interval: 3h, body: true}
     feeds: ["https://note.com/iiyamaakari/rss"]
 
+  # Yahoo!ニュース エキスパートの著者。著者別の RSS が見つからないので、著者ページの記事リンクを拾う。
+  # 著者を増やすときは、このまとまりを写して id・name・feeds の url・label を変える。
+  # 記事の URL に著者名が入らないので、domains・url_prefixes は書かない（書くと、ほかの著者の記事までこの情報源になる）。
+  # 公開日は一覧から取れないので、見つけた日時で並ぶ
+  - id: yahoo-obiekt
+    name: "Yahoo!ニュース エキスパート: JSF"
+    kind: blog
+    lang: ja
+    reliability: medium
+    fetch: {interval: 6h, body: false}
+    feeds:   # 要確認: サーバからの取得は未確認（2026-12-31）
+      - url: "https://news.yahoo.co.jp/users/expert/obiekt"
+        type: links
+        label: JSF
+        link_pattern: '/expert/articles/[0-9A-Za-z]+$'
+
   # note のタグ（著者を限定しない）。上の著者以外の note 記事はここに入る
   - id: note-tag-powerpoint
     name: "note: #PowerPoint"

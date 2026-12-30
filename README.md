@@ -211,7 +211,7 @@ sudo systemctl enable --now newsinfo-collect.timer
 
 ### 初期の情報源について
 
-`config/sources.example.yaml` に、NHK・BBC・ロイター・Al Jazeera・The Times of Israel・毎日新聞・The New York Times・首相官邸・経済産業省・日経クロステック・note（3著者とタグ「PowerPoint」）を入れている。「要確認」と書いたフィードは 2026-12 時点で提供状況を確かめられていないので、最初に `check-sources` で確かめ、× のものは URL を直すか `enabled: false` にする。
+`config/sources.example.yaml` に、NHK・BBC・ロイター・Al Jazeera・The Times of Israel・毎日新聞・The New York Times・首相官邸・経済産業省・日経クロステック・note（3著者とタグ「PowerPoint」）・Yahoo!ニュース エキスパート（1著者）を入れている。「要確認」と書いたフィードは 2026-12 時点で提供状況を確かめられていないので、最初に `check-sources` で確かめ、× のものは URL を直すか `enabled: false` にする。
 
 ## 開発
 
