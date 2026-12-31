@@ -9,15 +9,18 @@
 </style>
 {% endblock %}
 {% block body %}
-{% set ret = "/search?" ~ ({"q": q, "days": days, "title": title} | urlencode) %}
+{% set ret = "/search?" ~ ({"q": q, "days": days, "by": by} | urlencode) %}
 {% if undo %}<form method="post" action="/bulk/undo" style="margin-bottom:12px"><input type="hidden" name="undo" value="{{ undo }}"><input type="hidden" name="ret" value="{{ ret }}"><button class="sub">いまの一括操作を取り消す</button></form>{% endif %}
 <h1>検索</h1>
 <form method="get" action="/search" class="filters">
-  <input type="text" name="q" value="{{ q }}" class="wide" placeholder="見出し・説明文に含まれる語">
-  <label><input type="checkbox" name="title" value="1" {% if title %}checked{% endif %}> 見出しだけを探す</label>
+  <input type="text" name="q" value="{{ q }}" class="wide" placeholder="語・記事番号・情報源の id・URL">
+  <select name="by" aria-label="探す場所">{% for k, label in kinds.items() %}<option value="{{ k }}" {% if k == by %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
   <select name="days">{% for d in DAYS_CHOICES %}<option value="{{ d }}" {% if d == days %}selected{% endif %}>{{ d }}日</option>{% endfor %}</select>
   <button>検索</button>
 </form>
+{% if q and sq.note %}<p class="muted">{{ sq.note }}</p>{% endif %}
+{% if hint.article or hint.story or hint.source %}<p>{% if hint.article %}<a href="/search?{{ {"q": hint.article, "days": days, "by": "id"} | urlencode }}">記事番号 {{ hint.article }} の記事</a>　{% endif %}{% if hint.story %}<a href="/g/{{ hint.story }}">記事群 {{ hint.story }}</a>　{% endif %}{% if hint.source %}<a href="/search?{{ {"q": hint.source.id, "days": days, "by": "source"} | urlencode }}">情報源「{{ hint.source.name }}」の記事</a>{% endif %}</p>{% endif %}
+{% for a in loose %}<p><a href="/a/{{ a.id }}">{{ a.title or "(見出しなし)" }}</a> <span class="muted">記事 {{ a.id }}（{% if a.discarded_at %}破棄した記事{% else %}まだ記事群に入っていない記事{% endif %}）</span></p>{% endfor %}
 {% if q %}<p class="muted">{{ total }} 件（テーマに付いていない記事群も含む）{% if total > rows|length %}。新しいほうから {{ rows|length }} 件を表示しています{% endif %}</p>{% endif %}
 {% if rows %}
 <form method="post" action="/bulk" class="bulk" id="bulk">

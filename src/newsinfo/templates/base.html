@@ -65,7 +65,7 @@ summary { cursor:pointer; }
   <a href="/discarded" {% if p.startswith("/discarded") %}class="cur"{% endif %}>破棄した記事</a>
   <a href="/add" {% if p.startswith("/add") %}class="cur"{% endif %}>手動登録</a>
   <a href="/feeds" {% if p.startswith("/feeds") %}class="cur"{% endif %}>取得状況</a>
-  <form class="search" action="/search" method="get"><input type="text" name="q" placeholder="見出しを検索" value="{{ q or '' }}"></form>
+  <form class="search" action="/search" method="get"><input type="text" name="q" placeholder="見出し・URL で検索" value="{{ q or '' }}"></form>
   {% if request.method == "GET" %}{# POST の結果画面（英語の候補）は開き直せないので出さない #}
   <form class="font" method="post" action="/font">
     <input type="hidden" name="ret" value="{{ here }}">
