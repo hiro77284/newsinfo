@@ -36,6 +36,7 @@ from .discard import discard_article, discard_story, list_discarded, restore_art
 from .llm import SUGGEST_TIMEOUT, LlmConfig, OllamaClient, latest_extract, suggest_keywords, title_ja
 from .manual import PLATFORMS, add_sns_post, add_url, capture, fetch_article
 from .pipeline import tag_new_stories
+from .search import KINDS, Query, build as build_query, hints as search_hints
 from .store import latest_version
 from .stories import MARKS, TITLE_MAX, assign_stories, marks_of, set_mark, set_title, split_article
 from .themes import (BulkDecision, DuplicateCase, assign_cases, close_case, create_case, decide, decide_many, delete_case,
@@ -637,16 +638,25 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
 
     # ---------- 検索と、結果の一括分類 ----------
     @app.get("/search", response_class=HTMLResponse)
-    def search(request: Request, q: str = "", days: int = 30, title: int = 0, undo: str = ""):
-        """title=1 なら見出しだけを探す（説明文を見ない）。undo は直前の一括操作の番号."""
-        rows, total, cases = [], 0, []
+    def search(request: Request, q: str = "", days: int = 30, by: str = "", title: int = 0, undo: str = ""):
+        """by は探し方（search.KINDS）。title=1 は by=title の前の書き方。undo は直前の一括操作の番号."""
+        rows, total, cases, loose, hint = [], 0, [], [], {}
+        by = by or ("title" if title else "")
+        sq = Query(by if by in KINDS else "")
         with db() as conn:
             if q.strip():
-                like = f"%{q.strip()}%"
-                cols = ("title", "title_user") if title else ("title", "title_user", "summary")
-                where = f"""s.last_published_at >= ? AND s.id IN (SELECT story_id FROM articles
-                            WHERE {' OR '.join(f'{c} LIKE ?' for c in cols)})"""
-                params = [_since(days), *[like] * len(cols)]
+                sq = build_query(conn, q, by)
+                where = f"s.id IN (SELECT a.story_id FROM articles a WHERE {sq.where})"
+                params = list(sq.params)
+                if not sq.all_time:
+                    where += " AND s.last_published_at >= ?"
+                    params.append(_since(days))
+                if sq.by in ("", "title"):
+                    hint = search_hints(conn, q)
+                if sq.all_time:      # 名指しした記事が記事群に入っていない（破棄した・まだ束ねていない）ときも、あることは分かるようにする
+                    loose = conn.execute(f"""SELECT a.id, COALESCE(a.title_user, a.title) AS title, a.discarded_at
+                                             FROM articles a WHERE {sq.where} AND a.story_id IS NULL
+                                             ORDER BY a.id DESC""", sq.params).fetchall()
                 total = conn.execute(f"SELECT COUNT(*) FROM stories s WHERE {where}", params).fetchone()[0]
                 rows = with_extract(conn, conn.execute(
                     f"""SELECT s.*, a.url, src.name AS src FROM stories s LEFT JOIN articles a ON a.id=s.lead_article_id
@@ -658,8 +668,8 @@ def create_app(cfg: Config, llm_transport: httpx.BaseTransport | None = None,
                            WHERE cs.story_id=? AND cs.state != 'rejected' ORDER BY c.id""", (r["id"],)).fetchall()
                 cases = conn.execute("""SELECT id, name, parent_id FROM cases WHERE enabled=1 AND state != 'closed'
                                         ORDER BY COALESCE(parent_id, id), level DESC, id""").fetchall()
-        return render(request, "search.html", rows=rows, total=total, q=q, days=days, title=title, cases=cases,
-                      undo=undo if undo in bulk_ops else "")
+        return render(request, "search.html", rows=rows, total=total, q=q, days=days, by=sq.by, sq=sq, kinds=KINDS,
+                      loose=loose, hint=hint, cases=cases, undo=undo if undo in bulk_ops else "")
 
     @app.post("/bulk")
     def bulk_post(case_id: str = Form(""), story_id: list[int] = Form([]), accept: int = Form(...),
