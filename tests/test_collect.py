@@ -197,3 +197,32 @@ def test_authors_without_url_prefix(conn, cfg):
     collect_feeds(conn, cfg, client, DomainThrottle(0), CollectStats())
     got = {r["url"].rsplit("/", 1)[-1]: r["source_id"] for r in conn.execute("SELECT url, source_id FROM articles")}
     assert got == {"a1": "yahoo-a", "b1": "yahoo-b", "b2": "yahoo-b", "c1": "auto:yahoo.co.jp"}
+
+
+def test_theme_feed_covers_manual_article(conn, cfg, tmp_path):
+    """先に手動で送って振り分け済みの記事も、フィードで見つかればテーマの feeds: で付く."""
+    from newsinfo.stories import assign_stories
+    from newsinfo.themes import assign_cases, load_themes, sync_themes
+
+    cfg.sources_file.write_text(_yahoo_yaml(), encoding="utf-8")
+    setup(conn, cfg)
+    th = tmp_path / "themes.yaml"
+    th.write_text('themes:\n  - {id: defense, name: 安全保障・軍事, feeds: ["yahoo-a:a"], categories: [安全保障・軍事]}\n',
+                  encoding="utf-8")
+    sync_themes(conn, load_themes(th))
+
+    def run():
+        assign_stories(conn)
+        assign_cases(conn)
+        return {r["url"].rsplit("/", 1)[-1] for r in conn.execute(
+            """SELECT a.url FROM articles a JOIN case_stories cs ON cs.story_id=a.story_id WHERE cs.state='auto'""")}
+
+    aid, _ = add_url(conn, cfg, f"{YAHOO}/expert/articles/a1", fetch=False)
+    conn.execute("UPDATE articles SET title='戦車の話', status='ok' WHERE id=?", (aid,))
+    assert run() == set()
+    client, _ = mock_client({
+        f"{YAHOO}/users/expert/a": '<a href="/expert/articles/a1">戦車の話</a><a href="/expert/articles/a2">無人機と防空</a>'.encode(),
+        f"{YAHOO}/users/expert/b": '<a href="/expert/articles/b1">料理のこつ</a>'.encode(),
+    })
+    collect_feeds(conn, cfg, client, DomainThrottle(0), CollectStats())
+    assert run() == {"a1", "a2"}
