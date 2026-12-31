@@ -139,11 +139,16 @@ def collect_feeds(conn: sqlite3.Connection, cfg: Config, client: HttpClient, thr
             if any(p.search(url) for p in excludes):
                 status = "headline"   # 動画ページなど本文のないページは見出しだけ残す
             aid, new = insert_article(conn, url=url, source_id=sid, origin="sitemap" if f["type"] == "sitemap" else "feed",
-                                    title=it.title, summary=it.summary, published_at=it.published_at,
-                                    author=it.author, lang=it.lang or f["src_lang"], feed_url=f["url"], status=status)
+                                      title=it.title, summary=it.summary, published_at=it.published_at,
+                                      author=it.author, lang=it.lang or f["src_lang"], feed_url=f["url"], status=status)
             if not new:
                 # 先に手動で登録されて「未分類の情報源」になっていた記事は、フィードの情報源に直す
                 conn.execute("UPDATE articles SET source_id=? WHERE id=? AND source_id LIKE 'auto:%'", (sid, aid))
+                # フィードも記録し、テーマの feeds: で付くよう振り分け直しの対象にする
+                if conn.execute("UPDATE articles SET feed_url=? WHERE id=? AND feed_url IS NULL",
+                                (f["url"], aid)).rowcount:
+                    conn.execute("""UPDATE stories SET matched_at=NULL
+                                    WHERE id=(SELECT story_id FROM articles WHERE id=?)""", (aid,))
             n_new += new
         stats.new_articles += n_new
         stats.feeds_ok += 1
