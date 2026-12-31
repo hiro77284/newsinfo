@@ -5,7 +5,13 @@
 <style>
 main { max-width:none; }
 .split { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; align-items:start; }
-.pane { position:sticky; top:8px; max-height:calc(100vh - 16px); overflow:auto; border:1px solid var(--line); border-radius:6px; padding:12px 16px; background:#fff; }
+/* 右側: 上が直前の操作の結果、下が選択中の記事。スクロールするのは下だけ */
+.side { position:sticky; top:8px; max-height:calc(100vh - 16px); display:flex; flex-direction:column; gap:12px; background:#fff; }
+.last { flex:none; display:flex; gap:4px 12px; border:1px solid var(--line); border-radius:6px; padding:6px 16px; background:var(--bg); }
+.last .cap, .pane .cap { color:var(--muted); font-size:calc(12px * var(--fs)); font-weight:700; white-space:nowrap; }
+.last .cap { line-height:calc(22.4px * var(--fs)); } .last p { margin:0; }
+.last.err { background:#ffebe9; border-color:#ff8182; }
+.pane { flex:0 1 auto; min-height:0; overflow:auto; border:1px solid var(--line); border-radius:6px; padding:12px 16px; background:#fff; }
 .row { border-bottom:1px solid var(--line); border-left:4px solid transparent; padding:6px 8px; cursor:pointer; scroll-margin:48px 0; }
 .row:hover { background:var(--bg); }
 .row[aria-current=true] { background:#ddf4ff; border-left-color:var(--accent); }
@@ -24,8 +30,8 @@ main { max-width:none; }
 .pane .acts { display:flex; gap:8px; flex-wrap:wrap; margin:10px 0; }
 .pane button:disabled { opacity:.5; cursor:not-allowed; }
 kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radius:3px; padding:0 4px; opacity:.75; }
-#status { min-height:1.6em; margin-bottom:4px; } #status.err { color:var(--bad); font-weight:600; }
-@media (max-width:900px) { .split { grid-template-columns:minmax(0,1fr); } .pane { order:-1; max-height:45vh; z-index:1; } .row { scroll-margin:50vh 0 48px; } }
+#status { min-height:3.2em; overflow-wrap:anywhere; } .last.err #status { color:var(--bad); font-weight:600; }  /* 2行分を空けておき、下の記事が上下に動かないようにする */
+@media (max-width:900px) { .split { grid-template-columns:minmax(0,1fr); } .side { order:-1; max-height:45vh; z-index:1; gap:6px; } .row { scroll-margin:50vh 0 48px; } }
 </style>
 {% endblock %}
 {% block body %}
@@ -59,9 +65,14 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   </div>
 {% endfor %}
 </div>
+<div class="side">
+<div class="last" id="last">
+  <div class="cap">直前の操作</div>
+  <div><div id="status" role="status"><span class="muted">まだありません</span></div>
+  <p id="empty" hidden>表示中の記事はすべて確認しました。<a href="{{ ret }}">{{ "残りを読み込む" if total > rows|length else "一覧を更新する" }}</a></p></div>
+</div>
 <div class="pane" id="pane">
-  <div id="status" class="muted" role="status"></div>
-  <p id="empty" hidden>表示中の記事はすべて確認しました。<a href="{{ ret }}">{{ "残りを読み込む" if total > rows|length else "一覧を更新する" }}</a></p>
+  <div class="cap">選択中の記事</div>
   {% for r in rows %}{% set d = r.detail %}
   <section id="d-{{ r.id }}" hidden>
     <div class="muted">{{ r.first_published_at | dt("full") }}　{{ r.src or "-" }}{% if r.n_articles > 1 %}　他 {{ r.n_articles - 1 }} 本（{{ r.n_sources }} 情報源）{% endif %}</div>
@@ -99,6 +110,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
   {% endfor %}
 </div>
 </div>
+</div>
 <script>
 (() => {
   const LABEL = {{ MARKS | tojson }};
@@ -109,6 +121,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
       ({ row, id: el.dataset.cand, name: el.dataset.name, op: null, on: true }));
   }
   const pane = document.getElementById("pane"), statusBox = document.getElementById("status");
+  const lastBox = document.getElementById("last");
   const KEEP = "review:" + location.pathname + location.search.replace(/([?&])msg=[^&]*/, "");
   const history = [];          // 取り消し用: 承認・却下・破棄の操作（新しいものが後ろ）
   const queue = new Map();     // 記事群ごとに、押した順に送る
@@ -116,7 +129,7 @@ kbd { font:inherit; font-size:.86em; border:1px solid currentColor; border-radiu
 
   const detail = row => document.getElementById("d" + row.id.slice(1));
   const heading = row => row.querySelector(".t").textContent.trim().replace(/^(.{40}).+$/, "$1…");
-  const say = (text, err = false) => { statusBox.textContent = text; statusBox.classList.toggle("err", err); };
+  const say = (text, err = false) => { statusBox.textContent = text; lastBox.classList.toggle("err", err); };
 
   function select(row) {
     if (cur) { cur.removeAttribute("aria-current"); detail(cur).hidden = true; }
